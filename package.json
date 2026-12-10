@@ -11,9 +11,13 @@
     "lint": "eslint .",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
-    "test:deno:schema": "deno test --allow-env supabase/functions/_shared/plan-schema/tests/deno_compat.test.ts"
+    "test:deno:schema": "deno test --allow-env supabase/functions/_shared/plan-schema/tests/deno_compat.test.ts",
+    "check:deno": "deno check --config supabase/functions/deno.json supabase/functions/generate-plan/index.ts supabase/functions/stripe-billing/index.ts supabase/functions/stripe-webhook/index.ts supabase/functions/delete-account/index.ts",
+    "test:deno:unit": "node -e \"require('fs').rmSync('supabase/functions/.cov',{recursive:true,force:true})\" && deno test --config supabase/functions/deno.json --allow-env --coverage=supabase/functions/.cov supabase/functions/tests/handlers.unit.test.ts && deno run --allow-read --allow-run supabase/functions/tests/check_coverage.ts",
+    "test:deno:integration": "deno test --config supabase/functions/deno.json --allow-env --allow-net supabase/functions/tests/edge_functions.test.ts"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.49.0",
     "idb": "^8.0.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

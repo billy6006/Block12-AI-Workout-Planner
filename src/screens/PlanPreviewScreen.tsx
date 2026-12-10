@@ -1,5 +1,9 @@
 import React, { useState } from 'react';
 import { formatWorkoutDescriptionUnits } from '../plans/unitFormat.ts';
+import {
+  submitPlanReport,
+  type PlanReportReason,
+} from '../services/proGenerationService.ts';
 import { useAppStore } from '../state/appStore.tsx';
 
 export interface PlanPreviewScreenProps {
@@ -9,14 +13,22 @@ export interface PlanPreviewScreenProps {
 export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
   onReportProPlan,
 }) => {
-  const { profile, pendingPreview, activatePendingPreview, discardPreview, navigate } =
-    useAppStore();
+  const {
+    profile,
+    userId,
+    tierStatus,
+    pendingPreview,
+    activatePendingPreview,
+    discardPreview,
+    navigate,
+  } = useAppStore();
   const displayUnits =
     profile?.intake?.displayUnits ??
     profile?.intakeDraft?.displayUnits ??
     pendingPreview?.intake.displayUnits ??
     'imperial';
   const [flaggedNotice, setFlaggedNotice] = useState(false);
+  const [reportReason, setReportReason] = useState<PlanReportReason>('other');
 
   if (!pendingPreview) {
     return (
@@ -37,11 +49,14 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
 
   const handleReportFlag = async () => {
     if (onReportProPlan) {
-      await onReportProPlan('other');
-    } else {
-      setFlaggedNotice(true);
-      await discardPreview();
+      await onReportProPlan(reportReason);
+      return;
     }
+    if (userId && tierStatus === 'pro_active') {
+      await submitPlanReport(null, reportReason);
+    }
+    setFlaggedNotice(true);
+    await discardPreview();
   };
 
   return (
@@ -129,6 +144,23 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
             Report / Flag Plan
           </button>
         </div>
+
+        {userId && tierStatus === 'pro_active' && (
+          <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+            <label htmlFor="report-reason">Report reason:</label>
+            <select
+              id="report-reason"
+              value={reportReason}
+              onChange={(e) => setReportReason(e.target.value as PlanReportReason)}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
+            >
+              <option value="other">Other issue</option>
+              <option value="unsafe_exercise">Unsafe exercise</option>
+              <option value="broken_structure">Broken structure</option>
+              <option value="wrong_equipment">Wrong equipment</option>
+            </select>
+          </div>
+        )}
       </div>
     </main>
   );

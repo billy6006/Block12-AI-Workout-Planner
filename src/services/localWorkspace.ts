@@ -535,7 +535,7 @@ export async function promoteGuestToUser(
   const targetScope: WorkspaceScope = `users/${userId}`;
   const db = await getWorkspaceDb();
   const tx = db.transaction(
-    ['profiles', 'plans', 'pending_preview', 'meta'],
+    ['profiles', 'plans', 'pending_preview', 'meta', 'exercise_logs'],
     'readwrite'
   );
 
@@ -543,13 +543,18 @@ export async function promoteGuestToUser(
   const plansStore = tx.objectStore('plans');
   const previewStore = tx.objectStore('pending_preview');
   const metaStore = tx.objectStore('meta');
+  const logsStore = tx.objectStore('exercise_logs');
 
   const guestProfile = await profilesStore.get('guest');
   const guestPlans = await plansStore.index('by_scope').getAll('guest');
   const guestPreview = await previewStore.get('guest');
+  const guestLogs = await logsStore.index('by_scope').getAll('guest');
 
   const hasGuestData =
-    Boolean(guestProfile?.intake) || guestPlans.length > 0 || Boolean(guestPreview);
+    Boolean(guestProfile?.intake) ||
+    guestPlans.length > 0 ||
+    Boolean(guestPreview) ||
+    guestLogs.length > 0;
   if (!hasGuestData) {
     await metaStore.put({ scope: targetScope, promotion_complete: true });
     await tx.done;
@@ -585,8 +590,138 @@ export async function promoteGuestToUser(
     await previewStore.put({ ...guestPreview, scope: targetScope });
     await previewStore.delete('guest');
   }
+  for (const log of guestLogs) {
+    await logsStore.put({ ...log, scope: targetScope });
+    await logsStore.delete(['guest', log.planId, log.weekNumber, log.exerciseId]);
+  }
 
   await metaStore.put({ scope: targetScope, promotion_complete: true });
   await tx.done;
   return { promoted: true };
+}
+
+export async function hasWorkspaceData(scope: WorkspaceScope): Promise<boolean> {
+  const [profile, plans, preview] = await Promise.all([
+    getProfile(scope),
+    listPlans(scope),
+    getPendingPreview(scope),
+  ]);
+  return Boolean(profile?.intake || plans.length > 0 || preview);
+}
+
+export interface CloudProfileRow {
+  user_id?: string;
+  active_plan_id: string | null;
+  sync_version: number;
+  profile_data: Record<string, unknown>;
+  updated_at: string;
+}
+
+export interface CloudPlanRow {
+  id: string;
+  origin: PlanOrigin;
+  status: 'active' | 'archived';
+  sync_version: number;
+  schema_version: number;
+  plan_data: Record<string, unknown>;
+  created_at: string;
+  updated_at: string;
+}
+
+/** Replaces local profile/plans and pending outbox for users/${userId} from authoritative cloud rows. */
+export async function restoreCloudWorkspace(
+  userId: string,
+  cloudProfile: CloudProfileRow | null,
+  cloudPlans: CloudPlanRow[]
+): Promise<void> {
+  const scope: WorkspaceScope = `users/${userId}`;
+  const db = await getWorkspaceDb();
+  const tx = db.transaction(['profiles', 'plans', 'outbox', 'meta'], 'readwrite');
+  const profilesStore = tx.objectStore('profiles');
+  const plansStore = tx.objectStore('plans');
+  const outboxStore = tx.objectStore('outbox');
+  const metaStore = tx.objectStore('meta');
+
+  const existingProfile = await profilesStore.get(scope);
+  await profilesStore.delete(scope);
+
+  const existingPlans = await plansStore.index('by_scope').getAll(scope);
+  for (const oldPlan of existingPlans) {
+    await plansStore.delete([scope, oldPlan.id]);
+  }
+
+  const outboxRows = await outboxStore.index('by_scope').getAll(scope);
+  for (const row of outboxRows) {
+    if (row.status === 'pending' && row.id !== undefined) {
+      await outboxStore.delete(row.id);
+    }
+  }
+
+  if (cloudProfile) {
+    const pdata = cloudProfile.profile_data ?? {};
+    const nextProfile: ProfileRecord = {
+      scope,
+      schemaVersion: SCHEMA_VERSION,
+      syncVersion: cloudProfile.sync_version,
+      activePlanId: cloudProfile.active_plan_id,
+      intake: pdata.intake as Intake | undefined,
+      intakeDraft: pdata.intakeDraft as Partial<Intake> | undefined,
+      programStartDate:
+        typeof pdata.programStartDate === 'string'
+          ? pdata.programStartDate
+          : existingProfile?.programStartDate,
+      updatedAt: cloudProfile.updated_at,
+    };
+    await profilesStore.put(nextProfile);
+  }
+
+  for (const row of cloudPlans) {
+    const pdata = row.plan_data as unknown as PlanDocument;
+    const storedPlan: StoredPlanRecord = {
+      ...pdata,
+      id: row.id,
+      origin: row.origin,
+      status: row.status,
+      syncVersion: row.sync_version,
+      schemaVersion: row.schema_version as typeof SCHEMA_VERSION,
+      createdAt: pdata.createdAt ?? row.created_at,
+      updatedAt: pdata.updatedAt ?? row.updated_at,
+      scope,
+    };
+    await plansStore.put(storedPlan);
+  }
+
+  await metaStore.put({ scope, promotion_complete: true });
+  await tx.done;
+}
+
+export async function updateSyncedVersions(
+  scope: WorkspaceScope,
+  updates: {
+    profileSyncVersion?: number;
+    planId?: string;
+    planSyncVersion?: number;
+  }
+): Promise<void> {
+  const db = await getWorkspaceDb();
+  const tx = db.transaction(['profiles', 'plans'], 'readwrite');
+  if (typeof updates.profileSyncVersion === 'number') {
+    const profile = await tx.objectStore('profiles').get(scope);
+    if (profile) {
+      await tx.objectStore('profiles').put({
+        ...profile,
+        syncVersion: updates.profileSyncVersion,
+      });
+    }
+  }
+  if (updates.planId && typeof updates.planSyncVersion === 'number') {
+    const plan = await tx.objectStore('plans').get([scope, updates.planId]);
+    if (plan) {
+      await tx.objectStore('plans').put({
+        ...plan,
+        syncVersion: updates.planSyncVersion,
+      });
+    }
+  }
+  await tx.done;
 }

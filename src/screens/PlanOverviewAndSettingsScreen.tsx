@@ -15,7 +15,11 @@ import {
   type ExerciseLogRecord,
   type SetLogEntry,
 } from '../services/localWorkspace.ts';
-import { useAppStore } from '../state/appStore.tsx';
+import { formatSupportDiagnostics } from '../services/diagnostics.ts';
+import { openCustomerPortal } from '../services/stripeClient.ts';
+import { isSupabaseConfigured } from '../services/supabaseClient.ts';
+import { SignOutGuardModal } from './AuthScreens.tsx';
+import { useAppStore, type SyncBadgeState } from '../state/appStore.tsx';
 
 export interface PlanOverviewAndSettingsScreenProps {
   initialTab?: 'plan' | 'settings';
@@ -42,6 +46,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
 > = ({ initialTab = 'plan' }) => {
   const {
     activeScope,
+    tierStatus,
+    syncBadgeState,
+    userId,
+    userEmail,
+    quotaStatus,
+    lastRequestId,
     profile,
     activePlan,
     archivedPlans,
@@ -49,11 +59,24 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     updateProgramStartDate,
     removeArchivedPlan,
     resetLocalWorkspace,
+    syncNow,
+    restoreFromCloud,
+    handleSignOut,
     navigate,
   } = useAppStore();
 
   const [tab, setTab] = useState<'plan' | 'settings'>(initialTab);
   const [confirmClear, setConfirmClear] = useState(false);
+  const [showSignOutGuard, setShowSignOutGuard] = useState(false);
+  const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+
+  const SYNC_BADGE_LABELS: Record<SyncBadgeState, string> = {
+    local_only: 'Saved on this device only',
+    backed_up: 'Backed up',
+    pending_sync: 'Saved on device · Waiting to back up',
+    paused_pro_lapsed: 'Cloud backup paused — renew Pro to sync & restore',
+    paused_needs_reauth: 'Sign in to resume backup',
+  };
   const [selectedWeek, setSelectedWeek] = useState<number>(() =>
     activePlan ? computeProgramWeek(activePlan.activatedAt) : 1
   );
@@ -263,7 +286,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         </div>
 
         <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300">
-          Saved on this device only
+          {SYNC_BADGE_LABELS[syncBadgeState]}
         </span>
       </div>
 
@@ -619,7 +642,154 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               </div>
             )}
           </section>
+
+          {isSupabaseConfigured() && (
+            <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+              <div className="flex items-center justify-between">
+                <h2 className="text-base font-semibold text-white">Account &amp; Pro Cloud</h2>
+                {userEmail && (
+                  <span className="text-xs text-zinc-400">{userEmail}</span>
+                )}
+              </div>
+
+              {settingsMsg && (
+                <p className="rounded-lg border border-zinc-700 bg-zinc-950 p-2.5 text-xs text-amber-200">
+                  {settingsMsg}
+                </p>
+              )}
+
+              {userId ? (
+                <div className="space-y-2">
+                  {tierStatus === 'pro_active' && (
+                    <>
+                      <p className="text-xs text-emerald-300">
+                        Pro Active · {quotaStatus?.remaining_plans ?? 3} of 3 AI plans remaining this cycle
+                      </p>
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void syncNow().then((res) =>
+                              setSettingsMsg(
+                                res ? `Sync status: ${res.state}` : 'Nothing pending to sync.'
+                              )
+                            )
+                          }
+                          className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700"
+                        >
+                          Sync now
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void restoreFromCloud().then(() =>
+                              setSettingsMsg('Restored latest plans from cloud backup.')
+                            )
+                          }
+                          className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700"
+                        >
+                          Restore from Cloud
+                        </button>
+                      </div>
+                    </>
+                  )}
+
+                  {tierStatus === 'pro_canceled' && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/pro')}
+                      className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950"
+                    >
+                      Renew Pro to Sync &amp; Restore
+                    </button>
+                  )}
+
+                  {tierStatus === 'pro_unpaid' && (
+                    <button
+                      type="button"
+                      onClick={() => navigate('/pro')}
+                      className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950"
+                    >
+                      Upgrade to Block12 Pro
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void openCustomerPortal().catch((err) =>
+                        setSettingsMsg(err instanceof Error ? err.message : 'Unable to open billing portal.')
+                      )
+                    }
+                    className="w-full rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-700"
+                  >
+                    Manage Subscription (Stripe Portal)
+                  </button>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleSignOut().then((res) => {
+                          if (!res.signedOut) setShowSignOutGuard(true);
+                        });
+                      }}
+                      className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                    >
+                      Sign Out
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/delete-account')}
+                      className="rounded-xl border border-rose-500/40 bg-rose-950/30 px-3 py-2.5 text-xs font-medium text-rose-200"
+                    >
+                      Delete Account
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => navigate('/auth')}
+                  className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
+                >
+                  Sign In / Create Pro Account
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => {
+                  const text = formatSupportDiagnostics({
+                    tierStatus,
+                    syncBadgeState,
+                    lastRequestId,
+                  });
+                  void navigator.clipboard?.writeText(text);
+                  setSettingsMsg('Copied non-PII support diagnostics to clipboard.');
+                }}
+                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2 text-xs text-zinc-400 hover:text-zinc-200"
+              >
+                Copy Diagnostics
+              </button>
+            </section>
+          )}
         </div>
+      )}
+
+      {showSignOutGuard && userId && (
+        <SignOutGuardModal
+          userId={userId}
+          onClose={() => setShowSignOutGuard(false)}
+          onSyncAndSignOut={async () => {
+            await handleSignOut({ syncFirst: true, force: true });
+            setShowSignOutGuard(false);
+          }}
+          onForceSignOut={async () => {
+            await handleSignOut({ force: true });
+            setShowSignOutGuard(false);
+          }}
+        />
       )}
 
       {calOpen && schedule && (

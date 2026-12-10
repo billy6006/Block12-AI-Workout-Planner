@@ -7,20 +7,19 @@ import {
   buildFixPrompt,
   buildFreeCopyPastePrompt,
 } from '../plans/promptBuilder.ts';
-import { generatePlanWithAi } from '../services/aiGenerationClient.ts';
 import { useAppStore } from '../state/appStore.tsx';
 
 export interface FreeCopyPasteScreenProps {
   onUseProClick?: () => void;
 }
 
-export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = () => {
-  const { profile, stagePreviewBlueprint, navigate } = useAppStore();
+export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
+  onUseProClick,
+}) => {
+  const { profile, tierStatus, stagePreviewBlueprint, navigate } = useAppStore();
   const intake = profile?.intake;
 
   const [pastedText, setPastedText] = useState('');
-  const [aiGenerating, setAiGenerating] = useState(false);
-  const [aiError, setAiError] = useState<{ message: string; requestId: string } | null>(null);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<{
     reasons: string[];
@@ -44,21 +43,6 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = () => {
   }
 
   const promptText = buildFreeCopyPastePrompt(intake);
-
-  const handleGenerateWithAi = async () => {
-    setAiError(null);
-    setAiGenerating(true);
-    try {
-      const result = await generatePlanWithAi(intake);
-      if (result.ok) {
-        await stagePreviewBlueprint(result.blueprint, intake, 'pro_ai');
-        return;
-      }
-      setAiError({ message: result.message, requestId: result.requestId });
-    } finally {
-      setAiGenerating(false);
-    }
-  };
 
   const handleCopyPrompt = async () => {
     try {
@@ -134,35 +118,29 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = () => {
         >
           Edit Setup
         </button>
-        <span className="text-xs font-medium text-amber-400">Open Test Mode</span>
+        <span className="text-xs font-medium text-amber-400">
+          {tierStatus === 'pro_active' ? 'Block12 Pro' : 'Free Copy-Paste'}
+        </span>
       </div>
 
       <header className="space-y-2">
         <h1 className="text-2xl font-bold text-white">Create your workout plan</h1>
         <p className="text-sm text-zinc-300">
-          Generate your 12-week program directly with AI, or copy and paste from any chatbot.
+          Copy and paste into any free AI chatbot, or use 1-Tap Pro generation.
         </p>
       </header>
 
-      <section className="space-y-3 rounded-2xl border border-amber-500/40 bg-zinc-900 p-4">
+      <section className="space-y-2 rounded-2xl border border-amber-500/40 bg-zinc-900 p-4">
         <button
           type="button"
-          disabled={aiGenerating}
-          onClick={() => void handleGenerateWithAi()}
-          className="w-full rounded-xl bg-amber-500 px-5 py-3.5 text-base font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:cursor-wait disabled:opacity-60"
+          onClick={() => (onUseProClick ? onUseProClick() : navigate('/pro'))}
+          className="w-full rounded-xl bg-amber-500 px-5 py-3.5 text-base font-semibold text-zinc-950 transition hover:bg-amber-400"
         >
-          {aiGenerating ? 'Generating your 12-week plan...' : 'Generate Plan with AI (1-Tap)'}
+          Open One-Tap AI Generation (Pro)
         </button>
-
-        {aiError && (
-          <div
-            role="alert"
-            className="space-y-1 rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200"
-          >
-            <p className="font-medium">{aiError.message}</p>
-            <p className="text-rose-300/80">Support Ref: {aiError.requestId}</p>
-          </div>
-        )}
+        <p className="text-center text-xs text-zinc-400">
+          Up to 3 AI plans/month + Cloud Backup
+        </p>
       </section>
 
       <div className="flex items-center gap-3 text-xs text-zinc-500">

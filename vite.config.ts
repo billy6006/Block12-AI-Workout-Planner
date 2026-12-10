@@ -55,7 +55,7 @@ export default defineConfig({
   },
   test: {
     environment: 'jsdom',
-    exclude: ['**/deno_compat.test.ts', 'node_modules/**'],
+    exclude: ['**/deno_compat.test.ts', 'supabase/functions/tests/**', 'node_modules/**'],
     setupFiles: ['src/test/setup.ts'],
     coverage: {
       provider: 'v8',
@@ -63,6 +63,7 @@ export default defineConfig({
         'supabase/functions/_shared/plan-schema/**/*.ts',
         'src/plans/**/*.ts',
         'src/services/localWorkspace.ts',
+        'src/services/syncOutbox.ts',
       ],
       exclude: ['**/*.test.*'],
       thresholds: {

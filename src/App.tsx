@@ -5,21 +5,28 @@ import { IntakeWizardScreen } from './screens/IntakeWizardScreen.tsx';
 import { FreeCopyPasteScreen } from './screens/FreeCopyPasteScreen.tsx';
 import { PlanPreviewScreen } from './screens/PlanPreviewScreen.tsx';
 import { PlanOverviewAndSettingsScreen } from './screens/PlanOverviewAndSettingsScreen.tsx';
+import { AuthScreen } from './screens/AuthScreens.tsx';
+import { ProGenerateScreen } from './screens/ProGenerateScreen.tsx';
+import { isSupabaseConfigured } from './services/supabaseClient.ts';
 
-const STAGE1_ROUTES = new Set([
+const KNOWN_ROUTES = new Set([
   '/',
   '/intake',
   '/generate',
   '/preview',
   '/plan',
   '/settings',
+  '/auth',
+  '/pro',
+  '/pro/success',
+  '/delete-account',
 ]);
 
 export const App: React.FC = () => {
   const { ready, currentPath, navigate } = useAppStore();
 
   useEffect(() => {
-    if (ready && !STAGE1_ROUTES.has(currentPath)) {
+    if (ready && !KNOWN_ROUTES.has(currentPath)) {
       navigate('/');
     }
   }, [ready, currentPath, navigate]);
@@ -36,15 +43,29 @@ export const App: React.FC = () => {
     case '/intake':
       return <IntakeWizardScreen />;
     case '/generate':
-      return <FreeCopyPasteScreen />;
+      return <FreeCopyPasteScreen onUseProClick={() => navigate('/pro')} />;
     case '/preview':
       return <PlanPreviewScreen />;
     case '/plan':
       return <PlanOverviewAndSettingsScreen initialTab="plan" />;
     case '/settings':
       return <PlanOverviewAndSettingsScreen initialTab="settings" />;
+    case '/auth':
+      return <AuthScreen mode="auth" />;
+    case '/pro':
+      return <ProGenerateScreen mode="pro" />;
+    case '/pro/success':
+      return <ProGenerateScreen mode="success" />;
+    case '/delete-account':
+      return <AuthScreen mode="delete-account" />;
     case '/':
     default:
-      return <WelcomeScreen />;
+      return (
+        <WelcomeScreen
+          onSignInClick={
+            isSupabaseConfigured() ? () => navigate('/auth') : undefined
+          }
+        />
+      );
   }
 };
