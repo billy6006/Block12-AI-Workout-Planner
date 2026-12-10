@@ -11,6 +11,7 @@ import {
 export interface PagesEnv {
   GEMINI_API_KEY?: string;
   GEMINI_API_BASE_URL?: string;
+  GEMINI_MODEL?: string;
 }
 
 export interface PagesContext {
@@ -144,7 +145,8 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const baseUrl = (
     env.GEMINI_API_BASE_URL?.trim() || 'https://generativelanguage.googleapis.com'
   ).replace(/\/+$/, '');
-  const endpoint = `${baseUrl}/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+  const model = env.GEMINI_MODEL?.trim() || 'gemini-flash-latest';
+  const endpoint = `${baseUrl}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
 
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
@@ -154,7 +156,10 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
     upstreamResp = await fetch(endpoint, {
       method: 'POST',
       signal: controller.signal,
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
       body: JSON.stringify({
         contents: [
           {
@@ -166,9 +171,6 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
           responseMimeType: 'application/json',
           responseSchema: normalizeBlueprintJsonSchema(),
           maxOutputTokens: 8192,
-          thinkingConfig: {
-            thinkingBudget: 0,
-          },
         },
       }),
     });
@@ -190,9 +192,32 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   clearTimeout(timeoutId);
 
   if (!upstreamResp.ok) {
+    let detail = '';
+    try {
+      const errText = (await upstreamResp.text()).trim();
+      if (errText) {
+        try {
+          const parsedErr = JSON.parse(errText) as { error?: { message?: unknown } };
+          if (typeof parsedErr?.error?.message === 'string') {
+            detail = parsedErr.error.message.trim();
+          } else {
+            detail = errText;
+          }
+        } catch {
+          detail = errText;
+        }
+      }
+    } catch {
+      detail = '';
+    }
+    if (detail) {
+      detail = detail.split(apiKey).join('[redacted]').slice(0, 200);
+    }
     return jsonResponse(502, {
       error_code: 'ai_output_invalid',
-      message: `Gemini API returned HTTP ${upstreamResp.status}.`,
+      message: detail
+        ? `Gemini API returned HTTP ${upstreamResp.status}: ${detail}`
+        : `Gemini API returned HTTP ${upstreamResp.status}.`,
       request_id: requestId,
     });
   }
@@ -224,7 +249,10 @@ export async function onRequestPost(context: PagesContext): Promise<Response> {
   const parts = Array.isArray(content?.parts)
     ? (content.parts as Array<Record<string, unknown>>)
     : [];
-  const rawText = typeof parts[0]?.text === 'string' ? parts[0].text : '';
+  const textPart =
+    parts.find((part) => part.thought !== true && typeof part.text === 'string') ??
+    parts.find((part) => typeof part.text === 'string');
+  const rawText = typeof textPart?.text === 'string' ? textPart.text : '';
 
   let blueprintJson: unknown;
   try {

@@ -51,7 +51,7 @@ describe('One-Tap AI generation (Cloudflare Pages Function + client)', () => {
     vi.unstubAllGlobals();
   });
 
-  it('validates requests and invokes Gemini 2.5 Flash cleanly', async () => {
+  it('validates requests and invokes Gemini Flash cleanly', async () => {
     expect(onRequestOptions().status).toBe(204);
 
     const missingKeyResp = await onRequestPost({
@@ -94,22 +94,25 @@ describe('One-Tap AI generation (Cloudflare Pages Function + client)', () => {
     expect(hugeResp.status).toBe(413);
 
     const blueprint = makeBlueprint();
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue(
-        new Response(
-          JSON.stringify({
-            candidates: [
-              {
-                finishReason: 'STOP',
-                content: { parts: [{ text: JSON.stringify(blueprint) }] },
+    const fetchMock = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          candidates: [
+            {
+              finishReason: 'STOP',
+              content: {
+                parts: [
+                  { thought: true, text: 'planning internal steps...' },
+                  { text: JSON.stringify(blueprint) },
+                ],
               },
-            ],
-          }),
-          { status: 200 }
-        )
+            },
+          ],
+        }),
+        { status: 200 }
       )
     );
+    vi.stubGlobal('fetch', fetchMock);
 
     const okResp = await onRequestPost({
       request: new Request('https://example.com/api/generate-plan', {
@@ -126,6 +129,59 @@ describe('One-Tap AI generation (Cloudflare Pages Function + client)', () => {
     const okJson = (await okResp.json()) as { blueprint: Blueprint; request_id: string };
     expect(okJson.request_id).toBe('req-123');
     expect(okJson.blueprint.programName).toBe('Test AI 12');
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [calledUrl, calledInit] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(calledUrl).toContain('/v1beta/models/gemini-flash-latest:generateContent');
+    expect(calledUrl).not.toContain('key=');
+    const headers = calledInit.headers as Record<string, string>;
+    expect(headers['x-goog-api-key']).toBe('test-key');
+    const sentBody = JSON.parse(String(calledInit.body)) as {
+      generationConfig?: Record<string, unknown>;
+    };
+    expect(sentBody.generationConfig?.thinkingConfig).toBeUndefined();
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(
+        new Response(JSON.stringify({ error: { message: 'Model not found for key test-key' } }), {
+          status: 404,
+        })
+      )
+    );
+    const notFoundResp = await onRequestPost({
+      request: new Request('https://example.com/api/generate-plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          intake: validIntake,
+          supportedSchemaVersion: SCHEMA_VERSION,
+        }),
+      }),
+      env: { GEMINI_API_KEY: 'test-key' },
+    });
+    expect(notFoundResp.status).toBe(502);
+    const notFoundJson = (await notFoundResp.json()) as { message: string };
+    expect(notFoundJson.message).toBe(
+      'Gemini API returned HTTP 404: Model not found for key [redacted]'
+    );
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response('', { status: 500 }))
+    );
+    const emptyErrResp = await onRequestPost({
+      request: new Request('https://example.com/api/generate-plan', {
+        method: 'POST',
+        body: JSON.stringify({
+          intake: validIntake,
+          supportedSchemaVersion: SCHEMA_VERSION,
+        }),
+      }),
+      env: { GEMINI_API_KEY: 'test-key' },
+    });
+    expect(emptyErrResp.status).toBe(502);
+    const emptyErrJson = (await emptyErrResp.json()) as { message: string };
+    expect(emptyErrJson.message).toBe('Gemini API returned HTTP 500.');
 
     vi.stubGlobal(
       'fetch',
