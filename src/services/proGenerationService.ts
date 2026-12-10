@@ -40,7 +40,7 @@ function getDefaultDeps(): ProGenerationDeps {
       const { data } = await client.auth.getSession();
       return data.session?.access_token ?? null;
     },
-    fetchImpl: fetch,
+    fetchImpl: (input, init) => fetch(input, init),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     isOnline: () => (typeof navigator === 'undefined' ? true : navigator.onLine),
     supabaseUrl: (import.meta.env.VITE_SUPABASE_URL ?? '').trim().replace(/\/+$/, ''),

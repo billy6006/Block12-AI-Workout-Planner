@@ -398,7 +398,7 @@ export async function deleteAccountPermanently(
       const { data } = await client.auth.getSession();
       return data.session?.access_token ?? null;
     },
-    fetchImpl: fetch,
+    fetchImpl: (input, init) => fetch(input, init),
     signOutLocal: async () => {
       if (client) {
         await client.auth.signOut({ scope: 'local' });

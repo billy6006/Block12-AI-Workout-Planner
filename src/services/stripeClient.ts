@@ -22,7 +22,7 @@ function getDefaultDeps(): StripeClientDeps {
       const { data } = await client.auth.getSession();
       return data.session?.access_token ?? null;
     },
-    fetchImpl: fetch,
+    fetchImpl: (input, init) => fetch(input, init),
     assignLocation: (url: string) => {
       window.location.assign(url);
     },
