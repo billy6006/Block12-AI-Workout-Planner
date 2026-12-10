@@ -25,7 +25,7 @@ export function getSupabaseClient(): SupabaseClient | null {
       storage: typeof window !== 'undefined' ? window.localStorage : undefined,
       persistSession: true,
       autoRefreshToken: false,
-      detectSessionInUrl: false,
+      detectSessionInUrl: true,
     },
   });
   return cachedClient;

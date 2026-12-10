@@ -1,24 +1,24 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  completePasswordRecovery,
   countPendingOutboxItems,
   deleteAccountPermanently,
   loadTurnstileScript,
-  resendSignupOtp,
-  sendRecoveryOtp,
+  resendSignupConfirmation,
+  sendPasswordResetEmail,
   signInWithTurnstile,
   signUpWithTurnstile,
-  verifyOtpCode,
+  updateAccountPassword,
 } from '../services/authService.ts';
 import { openCustomerPortal } from '../services/stripeClient.ts';
+import { getSupabaseClient } from '../services/supabaseClient.ts';
 import { useAppStore } from '../state/appStore.tsx';
 
 type AuthView =
   | 'sign_in'
   | 'sign_up'
-  | 'verify_signup_otp'
+  | 'check_email'
   | 'forgot_password'
-  | 'reset_otp';
+  | 'set_new_password';
 
 export interface AuthScreenProps {
   mode?: 'auth' | 'delete-account';
@@ -38,21 +38,44 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
     navigate,
   } = useAppStore();
 
-  const [view, setView] = useState<AuthView>('sign_in');
+  const [view, setView] = useState<AuthView>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('type') === 'recovery') return 'set_new_password';
+    }
+    return 'sign_in';
+  });
   const [email, setEmail] = useState(userEmail ?? '');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [otpCode, setOtpCode] = useState('');
   const [captchaToken, setCaptchaToken] = useState(SITE_KEY ? '' : 'dev-turnstile-token');
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [confirmDeleteAck, setConfirmDeleteAck] = useState(false);
   const [reauthDone, setReauthDone] = useState(false);
-  const [reauthMethod, setReauthMethod] = useState<'password' | 'otp'>('password');
 
   const turnstileRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    const client = getSupabaseClient();
+    if (!client) return;
+    const { data: sub } = client.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        setView('set_new_password');
+      } else if (event === 'SIGNED_IN') {
+        const params =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        if (params?.get('type') !== 'recovery') {
+          void refreshProStatus();
+        }
+      }
+    });
+    return () => {
+      sub.subscription.unsubscribe();
+    };
+  }, [refreshProStatus]);
 
   useEffect(() => {
     if (!SITE_KEY) return;
@@ -83,7 +106,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
         widgetIdRef.current = undefined;
       }
     };
-  }, [view, mode, reauthMethod]);
+  }, [view, mode, reauthDone]);
 
   const resetCaptcha = () => {
     if (SITE_KEY && widgetIdRef.current && window.turnstile) {
@@ -146,32 +169,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
       setErrorMsg(null);
       setLoading(true);
       try {
-        if (reauthMethod === 'password') {
-          await signInWithTurnstile(email, password, captchaToken);
-          setReauthDone(true);
-          setInfoMsg('Identity verified. You can now permanently delete your account.');
-        } else {
-          await sendRecoveryOtp(email, captchaToken);
-          setInfoMsg('6-digit verification code sent to your email.');
-        }
-      } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Verification failed.');
-        resetCaptcha();
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    const handleVerifyDeleteOtp = async (e: React.FormEvent) => {
-      e.preventDefault();
-      setErrorMsg(null);
-      setLoading(true);
-      try {
-        await verifyOtpCode(email, otpCode, 'recovery');
+        await signInWithTurnstile(email, password, captchaToken);
         setReauthDone(true);
-        setInfoMsg('Identity verified via 6-digit email code.');
+        setInfoMsg('Password verified. You can now permanently delete your account.');
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Invalid verification code.');
+        setErrorMsg(err instanceof Error ? err.message : 'Password verification failed.');
+        resetCaptcha();
       } finally {
         setLoading(false);
       }
@@ -223,7 +226,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               <button
                 type="button"
                 onClick={() => void openCustomerPortal()}
-                className="underline font-semibold text-amber-300"
+                className="font-semibold text-amber-300 underline"
               >
                 Open Manage Subscription (Stripe Portal)
               </button>
@@ -240,33 +243,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
         {!reauthDone ? (
           <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
             <p className="text-xs font-medium text-amber-300">
-              Step 1: Verify your identity within the last 5 minutes before deleting.
+              Step 1: Confirm your password before deleting your account.
             </p>
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setReauthMethod('password')}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
-                  reauthMethod === 'password'
-                    ? 'border-amber-500 bg-amber-500/15 text-amber-300'
-                    : 'border-zinc-700 text-zinc-300'
-                }`}
-              >
-                Password
-              </button>
-              <button
-                type="button"
-                onClick={() => setReauthMethod('otp')}
-                className={`rounded-lg border px-3 py-2 text-xs font-semibold ${
-                  reauthMethod === 'otp'
-                    ? 'border-amber-500 bg-amber-500/15 text-amber-300'
-                    : 'border-zinc-700 text-zinc-300'
-                }`}
-              >
-                6-Digit Email Code
-              </button>
-            </div>
-
             <form onSubmit={(e) => void handleReauth(e)} className="space-y-3">
               <input
                 type="email"
@@ -277,48 +255,24 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 onChange={(e) => setEmail(e.target.value)}
                 className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
               />
-              {reauthMethod === 'password' && (
-                <input
-                  type="password"
-                  required
-                  aria-label="Password"
-                  placeholder="Password"
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
-                />
-              )}
+              <input
+                type="password"
+                required
+                aria-label="Password"
+                placeholder="Password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
+              />
               {SITE_KEY && <div ref={turnstileRef} />}
               <button
                 type="submit"
                 disabled={loading || !captchaToken}
                 className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 disabled:opacity-60"
               >
-                {reauthMethod === 'password' ? 'Verify Password' : 'Send 6-Digit Code'}
+                {loading ? 'Verifying...' : 'Verify Password'}
               </button>
             </form>
-
-            {reauthMethod === 'otp' && (
-              <form onSubmit={(e) => void handleVerifyDeleteOtp(e)} className="space-y-2 border-t border-zinc-800 pt-3">
-                <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={6}
-                  aria-label="6-digit verification code"
-                  placeholder="Enter 6-digit code"
-                  value={otpCode}
-                  onChange={(e) => setOtpCode(e.target.value)}
-                  className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
-                />
-                <button
-                  type="submit"
-                  disabled={loading || otpCode.trim().length < 6}
-                  className="w-full rounded-xl border border-amber-500/40 bg-amber-500/15 px-4 py-2.5 text-sm font-semibold text-amber-300"
-                >
-                  Verify Code
-                </button>
-              </form>
-            )}
           </div>
         ) : (
           <div className="space-y-4 rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4">
@@ -368,9 +322,9 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
     setLoading(true);
     try {
       const res = await signUpWithTurnstile(email, password, captchaToken);
-      if (res.needsOtp) {
-        setView('verify_signup_otp');
-        setInfoMsg('Enter the 6-digit verification code sent to your email.');
+      if (res.needsConfirmation) {
+        setView('check_email');
+        setInfoMsg('Check your email and click the confirmation link to activate your account.');
         resetCaptcha();
       } else {
         await refreshProStatus();
@@ -383,29 +337,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
     }
   };
 
-  const handleVerifySignupOtp = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleResendConfirmation = async () => {
     setErrorMsg(null);
     setLoading(true);
     try {
-      await verifyOtpCode(email, otpCode, 'signup');
-      await refreshProStatus({ reconcile: true });
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Invalid verification code.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleResendSignup = async () => {
-    setErrorMsg(null);
-    setLoading(true);
-    try {
-      await resendSignupOtp(email, captchaToken);
-      setInfoMsg('Sent a fresh 6-digit verification code.');
+      await resendSignupConfirmation(email, captchaToken);
+      setInfoMsg('Sent a fresh confirmation link to your email.');
       resetCaptcha();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to resend code.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to resend confirmation email.');
     } finally {
       setLoading(false);
     }
@@ -416,27 +356,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
     setErrorMsg(null);
     setLoading(true);
     try {
-      await sendRecoveryOtp(email, captchaToken);
-      setView('reset_otp');
-      setInfoMsg('Enter the 6-digit reset code sent to your email.');
+      await sendPasswordResetEmail(email, captchaToken);
+      setInfoMsg('Check your email for the password reset link.');
       resetCaptcha();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to send reset code.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to send reset email.');
       resetCaptcha();
     } finally {
       setLoading(false);
     }
   };
 
-  const handleResetComplete = async (e: React.FormEvent) => {
+  const handleUpdatePassword = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
     setLoading(true);
     try {
-      await completePasswordRecovery(email, otpCode, newPassword);
+      await updateAccountPassword(newPassword);
+      setInfoMsg('Password updated.');
       await refreshProStatus();
     } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Unable to verify recovery code.');
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to update password.');
     } finally {
       setLoading(false);
     }
@@ -528,7 +468,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 ? 'Please wait...'
                 : view === 'sign_in'
                   ? 'Sign In'
-                  : 'Create Account & Send 6-Digit Code'}
+                  : 'Create Account'}
             </button>
           </form>
 
@@ -547,48 +487,39 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
         </section>
       )}
 
-      {view === 'verify_signup_otp' && (
+      {view === 'check_email' && (
         <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-          <h1 className="text-xl font-bold text-white">Verify your email</h1>
-          <p className="text-xs text-zinc-300">
-            Enter the 6-digit verification code sent to <strong className="text-white">{email}</strong>.
+          <h1 className="text-xl font-bold text-white">Confirm your email</h1>
+          <p className="text-xs leading-relaxed text-zinc-300">
+            We sent a confirmation link to <strong className="text-white">{email}</strong>. Click the link in your inbox (or spam folder), then tap Sign In below.
           </p>
-          <form onSubmit={(e) => void handleVerifySignupOtp(e)} className="space-y-3">
-            <input
-              type="text"
-              inputMode="numeric"
-              maxLength={6}
-              required
-              aria-label="6-digit verification code"
-              placeholder="123456"
-              value={otpCode}
-              onChange={(e) => setOtpCode(e.target.value)}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-3 text-center text-lg tracking-widest text-white"
-            />
-            <button
-              type="submit"
-              disabled={loading || otpCode.trim().length < 6}
-              className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 disabled:opacity-60"
-            >
-              Verify Email
-            </button>
-          </form>
+
+          <button
+            type="button"
+            onClick={() => {
+              setView('sign_in');
+              setErrorMsg(null);
+              setInfoMsg(null);
+            }}
+            className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
+          >
+            I Confirmed — Go to Sign In
+          </button>
 
           {SITE_KEY && <div ref={turnstileRef} />}
           <div className="flex items-center justify-between text-xs">
             <button
               type="button"
-              onClick={() => void handleResendSignup()}
+              onClick={() => void handleResendConfirmation()}
               disabled={loading || !captchaToken}
               className="font-medium text-amber-400 hover:underline disabled:opacity-50"
             >
-              Resend code
+              Resend email
             </button>
             <button
               type="button"
               onClick={() => {
                 setView('sign_up');
-                setOtpCode('');
                 setInfoMsg(null);
               }}
               className="text-zinc-400 hover:text-white"
@@ -618,27 +549,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               disabled={loading || !captchaToken}
               className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 disabled:opacity-60"
             >
-              Send 6-Digit Reset Code
+              Send Password Reset Link
             </button>
           </form>
+          <button
+            type="button"
+            onClick={() => {
+              setView('sign_in');
+              setErrorMsg(null);
+            }}
+            className="w-full text-center text-xs text-zinc-400 hover:text-white"
+          >
+            Back to Sign In
+          </button>
         </section>
       )}
 
-      {view === 'reset_otp' && (
+      {view === 'set_new_password' && (
         <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-          <h1 className="text-xl font-bold text-white">Enter recovery code</h1>
-          <form onSubmit={(e) => void handleResetComplete(e)} className="space-y-3">
-            <input
-              type="text"
-              inputMode="numeric"
-              maxLength={6}
-              required
-              aria-label="6-digit recovery code"
-              placeholder="6-digit code"
-              value={otpCode}
-              onChange={(e) => setOtpCode(e.target.value)}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
-            />
+          <h1 className="text-xl font-bold text-white">Set a new password</h1>
+          <form onSubmit={(e) => void handleUpdatePassword(e)} className="space-y-3">
             <input
               type="password"
               required
@@ -654,7 +584,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               disabled={loading}
               className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 disabled:opacity-60"
             >
-              Update Password &amp; Sign In
+              {loading ? 'Updating...' : 'Save New Password'}
             </button>
           </form>
         </section>

@@ -111,44 +111,39 @@ export async function signUpWithTurnstile(
   email: string,
   password: string,
   captchaToken: string
-): Promise<{ userId: string | null; needsOtp: boolean }> {
+): Promise<{ userId: string | null; needsConfirmation: boolean }> {
   const client = requireClient();
+  const emailRedirectTo =
+    typeof window !== 'undefined' ? `${window.location.origin}/auth` : undefined;
   const { data, error } = await client.auth.signUp({
     email: email.trim().toLowerCase(),
     password,
-    options: { captchaToken },
+    options: {
+      captchaToken,
+      emailRedirectTo,
+    },
   });
   if (error) throw new Error(error.message);
   return {
     userId: data.user?.id ?? null,
-    needsOtp: !data.session,
+    needsConfirmation: !data.session,
   };
 }
 
-export async function verifyOtpCode(
-  email: string,
-  token: string,
-  type: 'signup' | 'recovery'
-): Promise<{ userId: string | null }> {
-  const client = requireClient();
-  const { data, error } = await client.auth.verifyOtp({
-    email: email.trim().toLowerCase(),
-    token: token.trim(),
-    type,
-  });
-  if (error) throw new Error(error.message);
-  return { userId: data.user?.id ?? null };
-}
-
-export async function resendSignupOtp(
+export async function resendSignupConfirmation(
   email: string,
   captchaToken: string
 ): Promise<void> {
   const client = requireClient();
+  const emailRedirectTo =
+    typeof window !== 'undefined' ? `${window.location.origin}/auth` : undefined;
   const { error } = await client.auth.resend({
     type: 'signup',
     email: email.trim().toLowerCase(),
-    options: { captchaToken },
+    options: {
+      captchaToken,
+      emailRedirectTo,
+    },
   });
   if (error) throw new Error(error.message);
 }
@@ -170,36 +165,26 @@ export async function signInWithTurnstile(
   return { userId: data.user.id };
 }
 
-export async function sendRecoveryOtp(
+export async function sendPasswordResetEmail(
   email: string,
   captchaToken: string
 ): Promise<void> {
   const client = requireClient();
+  const redirectTo =
+    typeof window !== 'undefined'
+      ? `${window.location.origin}/auth?type=recovery`
+      : undefined;
   const { error } = await client.auth.resetPasswordForEmail(
     email.trim().toLowerCase(),
-    { captchaToken }
+    { captchaToken, redirectTo }
   );
   if (error) throw new Error(error.message);
 }
 
-export async function completePasswordRecovery(
-  email: string,
-  token: string,
-  newPassword?: string
-): Promise<{ userId: string | null }> {
+export async function updateAccountPassword(newPassword: string): Promise<void> {
   const client = requireClient();
-  const { data, error } = await client.auth.verifyOtp({
-    email: email.trim().toLowerCase(),
-    token: token.trim(),
-    type: 'recovery',
-  });
+  const { error } = await client.auth.updateUser({ password: newPassword });
   if (error) throw new Error(error.message);
-
-  if (newPassword && newPassword.length >= 8) {
-    const { error: updErr } = await client.auth.updateUser({ password: newPassword });
-    if (updErr) throw new Error(updErr.message);
-  }
-  return { userId: data.user?.id ?? null };
 }
 
 export interface PostSignInDeps {
