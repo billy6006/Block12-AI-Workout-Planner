@@ -7,7 +7,9 @@ import {
 } from '../localWorkspace.ts';
 import {
   generateProPlan,
+  isGenerationInProgress,
   replayInFlightIfPresent,
+  resetInFlightGeneration,
 } from '../proGenerationService.ts';
 
 const sampleIntake = {
@@ -170,5 +172,54 @@ describe('proGenerationService idempotency & in_flight recovery', () => {
       requestId: 'req-429',
     });
     expect(await getInFlightGeneration(`users/${uid}`)).toBeUndefined();
+    expect(isGenerationInProgress(uid)).toBe(false);
+
+    // Concurrent generateProPlan + replayInFlightIfPresent share one HTTP fetch
+    let releaseFetch!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseFetch = resolve;
+    });
+    const fetchSpy = vi.fn().mockImplementation(async () => {
+      await gate;
+      return new Response(
+        JSON.stringify({ blueprint, request_id: 'req-sf', schema_version: 1 }),
+        { status: 200 }
+      );
+    });
+    const sfUid = 'u-single-flight';
+    const p1 = generateProPlan(sfUid, sampleIntake, {
+      customDeps: {
+        supabaseUrl: 'https://proj.supabase.co',
+        anonKey: 'anon',
+        getAccessToken: async () => 'jwt',
+        fetchImpl: fetchSpy,
+      },
+    });
+    // Wait a tick for IndexedDB write before calling replayInFlightIfPresent
+    await new Promise((r) => setTimeout(r, 15));
+    expect(isGenerationInProgress(sfUid)).toBe(true);
+    const p2 = replayInFlightIfPresent(sfUid, {
+      supabaseUrl: 'https://proj.supabase.co',
+      anonKey: 'anon',
+      getAccessToken: async () => 'jwt',
+      isOnline: () => true,
+      fetchImpl: fetchSpy,
+    });
+    releaseFetch();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    expect(r1.ok).toBe(true);
+    expect(r2?.ok).toBe(true);
+
+    await setInFlightGeneration({
+      scope: `users/${sfUid}`,
+      idempotencyKey: 'stale-k',
+      requestId: 'stale-r',
+      intake: sampleIntake,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 60_000).toISOString(),
+    });
+    await resetInFlightGeneration(sfUid);
+    expect(await getInFlightGeneration(`users/${sfUid}`)).toBeUndefined();
   });
 });

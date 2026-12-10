@@ -426,6 +426,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     void init();
 
     const handleReconnect = () => {
+      if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
+        return;
+      }
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         void syncNow();
         if (userIdRef.current) {

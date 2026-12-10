@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
   generateProPlan,
+  isGenerationInProgress,
+  resetInFlightGeneration,
 } from '../services/proGenerationService.ts';
 import {
   reconcileSubscription,
@@ -26,12 +28,46 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
     navigate,
   } = useAppStore();
 
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState(() =>
+    mode === 'pro' && userId ? isGenerationInProgress(userId) : false
+  );
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<{
+    errorCode?: string;
     message: string;
     requestId: string;
   } | null>(null);
+
+  useEffect(() => {
+    if (mode !== 'pro' || !userId || !isGenerationInProgress(userId)) return;
+    let active = true;
+    setBusy(true);
+    const joinActive = async () => {
+      try {
+        if (!profile?.intake) return;
+        const outcome = await generateProPlan(userId, profile.intake);
+        if (!active) return;
+        setLastRequestId(outcome.requestId);
+        if (outcome.ok) {
+          await hydrateUserPreview();
+          await refreshProStatus();
+          navigate('/preview');
+        } else {
+          setErrorBanner({
+            errorCode: outcome.errorCode,
+            message: outcome.message,
+            requestId: outcome.requestId,
+          });
+        }
+      } finally {
+        if (active) setBusy(false);
+      }
+    };
+    void joinActive();
+    return () => {
+      active = false;
+    };
+  }, [hydrateUserPreview, mode, navigate, profile?.intake, refreshProStatus, setLastRequestId, userId]);
 
   useEffect(() => {
     if (mode !== 'success') return;
@@ -128,6 +164,7 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
         return;
       }
       setErrorBanner({
+        errorCode: outcome.errorCode,
         message: outcome.message,
         requestId: outcome.requestId,
       });
@@ -219,10 +256,21 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
       {errorBanner && (
         <div
           role="alert"
-          className="space-y-1 rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200"
+          className="space-y-2 rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200"
         >
           <p className="font-medium">{errorBanner.message}</p>
           <p className="text-rose-300/80">Support Ref: {errorBanner.requestId}</p>
+          {errorBanner.errorCode === 'in_flight' && userId && (
+            <button
+              type="button"
+              onClick={() => {
+                void resetInFlightGeneration(userId).then(() => setErrorBanner(null));
+              }}
+              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-semibold text-amber-300 hover:bg-amber-500/25"
+            >
+              Start Fresh Request
+            </button>
+          )}
         </div>
       )}
 

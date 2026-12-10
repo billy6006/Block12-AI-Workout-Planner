@@ -11,6 +11,18 @@ import { getSupabaseClient } from './supabaseClient.ts';
 
 const IN_FLIGHT_TTL_MS = 15 * 60 * 1000;
 const POLL_DELAYS_MS = [3000, 6000, 12000];
+const activeGenerationPromises = new Map<string, Promise<ProGenerateOutcome>>();
+
+export function isGenerationInProgress(userId: string): boolean {
+  return activeGenerationPromises.has(`users/${userId}`);
+}
+
+export async function resetInFlightGeneration(userId: string): Promise<void> {
+  const scope: WorkspaceScope = `users/${userId}`;
+  if (!activeGenerationPromises.has(scope)) {
+    await clearInFlightGeneration(scope);
+  }
+}
 
 export type ProGenerateOutcome =
   | { ok: true; blueprint: Blueprint; requestId: string }
@@ -176,6 +188,27 @@ async function dispatchGeneration(
   };
 }
 
+function runSingleFlight(
+  scope: WorkspaceScope,
+  intake: Intake,
+  idempotencyKey: string,
+  requestId: string,
+  deps: ProGenerationDeps
+): Promise<ProGenerateOutcome> {
+  const existingPromise = activeGenerationPromises.get(scope);
+  if (existingPromise) {
+    return existingPromise;
+  }
+
+  const promise = dispatchGeneration(scope, intake, idempotencyKey, requestId, deps).finally(() => {
+    if (activeGenerationPromises.get(scope) === promise) {
+      activeGenerationPromises.delete(scope);
+    }
+  });
+  activeGenerationPromises.set(scope, promise);
+  return promise;
+}
+
 export async function generateProPlan(
   userId: string,
   intake: Intake,
@@ -183,6 +216,11 @@ export async function generateProPlan(
 ): Promise<ProGenerateOutcome> {
   const deps = { ...getDefaultDeps(), ...options?.customDeps };
   const scope: WorkspaceScope = `users/${userId}`;
+  const active = activeGenerationPromises.get(scope);
+  if (active) {
+    return active;
+  }
+
   const now = deps.nowMs ?? (() => Date.now());
   const existing = await getInFlightGeneration(scope);
 
@@ -202,7 +240,7 @@ export async function generateProPlan(
     });
   }
 
-  return dispatchGeneration(scope, intake, idempotencyKey, requestId, deps);
+  return runSingleFlight(scope, intake, idempotencyKey, requestId, deps);
 }
 
 export async function replayInFlightIfPresent(
@@ -211,6 +249,11 @@ export async function replayInFlightIfPresent(
 ): Promise<ProGenerateOutcome | null> {
   const deps = { ...getDefaultDeps(), ...customDeps };
   const scope: WorkspaceScope = `users/${userId}`;
+  const active = activeGenerationPromises.get(scope);
+  if (active) {
+    return active;
+  }
+
   const record = await getInFlightGeneration(scope);
   if (!record) return null;
 
@@ -225,7 +268,7 @@ export async function replayInFlightIfPresent(
     return null;
   }
 
-  return dispatchGeneration(
+  return runSingleFlight(
     scope,
     record.intake,
     record.idempotencyKey,

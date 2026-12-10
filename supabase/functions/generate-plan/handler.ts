@@ -419,6 +419,24 @@ export async function handleGeneratePlanRequest(
   const timeoutId = setTimeout(() => controller.abort(), GEMINI_TIMEOUT_MS);
   const startAiMs = nowMs();
 
+  const buildGeminiBody = (includeThinkingConfig: boolean) =>
+    JSON.stringify({
+      contents: [
+        {
+          role: 'user',
+          parts: [{ text: buildProGeminiPrompt(intakeResult.data) }],
+        },
+      ],
+      generationConfig: {
+        responseMimeType: 'application/json',
+        responseSchema: normalizeBlueprintJsonSchema(),
+        maxOutputTokens: 16384,
+        ...(includeThinkingConfig
+          ? { thinkingConfig: { thinkingLevel: 'minimal' } }
+          : {}),
+      },
+    });
+
   let upstreamResp: Response;
   try {
     upstreamResp = await deps.fetchImpl(endpoint, {
@@ -428,19 +446,7 @@ export async function handleGeneratePlanRequest(
         'Content-Type': 'application/json',
         'x-goog-api-key': geminiKey,
       },
-      body: JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: [{ text: buildProGeminiPrompt(intakeResult.data) }],
-          },
-        ],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          responseSchema: normalizeBlueprintJsonSchema(),
-          maxOutputTokens: 8192,
-        },
-      }),
+      body: buildGeminiBody(true),
     });
   } catch (err) {
     clearTimeout(timeoutId);
@@ -469,12 +475,35 @@ export async function handleGeneratePlanRequest(
       allowedOrigins
     );
   }
+
+  let preReadErrText: string | null = null;
+  if (!upstreamResp.ok && upstreamResp.status === 400) {
+    const errBody = await upstreamResp.text();
+    if (errBody.toLowerCase().includes('thinking')) {
+      try {
+        upstreamResp = await deps.fetchImpl(endpoint, {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': geminiKey,
+          },
+          body: buildGeminiBody(false),
+        });
+      } catch {
+        // Caught cleanly below as preReadErrText fallback
+      }
+    } else {
+      preReadErrText = errBody;
+    }
+  }
   clearTimeout(timeoutId);
   const geminiLatency = nowMs() - startAiMs;
 
   if (!upstreamResp.ok) {
     await deps.releaseQuotaLease(idempotencyKey);
-    const rawErr = (await upstreamResp.text()).split(geminiKey).join('[redacted]').slice(0, 200);
+    const rawBodyText = preReadErrText ?? (await upstreamResp.text());
+    const rawErr = rawBodyText.split(geminiKey).join('[redacted]').slice(0, 200);
     await deps.writeAudit({
       requestId,
       billingRootHash,

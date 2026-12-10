@@ -413,6 +413,36 @@ Deno.test('generate-plan handler enforces guards, comped allowlist, lease transi
     502
   );
 
+  // Gemini HTTP 400 mentioning thinking retries cleanly without thinkingConfig
+  let thinkCalls = 0;
+  assertEquals(
+    (
+      await handleGeneratePlanRequest(
+        req({ intake: sampleIntake, supportedSchemaVersion: SCHEMA_VERSION }),
+        makeDeps({
+          fetchImpl: async () => {
+            thinkCalls += 1;
+            if (thinkCalls === 1) {
+              return new Response('Unknown name "thinkingLevel"', { status: 400 });
+            }
+            return new Response(
+              JSON.stringify({
+                candidates: [
+                  {
+                    finishReason: 'STOP',
+                    content: { parts: [{ text: JSON.stringify(generateBlueprintFixture()) }] },
+                  },
+                ],
+              }),
+              { status: 200 }
+            );
+          },
+        })
+      )
+    ).status,
+    200
+  );
+
   // Gemini network failure (non-AbortError) & invariant failure
   assertEquals(
     (
