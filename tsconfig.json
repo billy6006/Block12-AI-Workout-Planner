@@ -1,0 +1,31 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "useDefineForClassFields": true,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "allowImportingTsExtensions": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noEmit": true,
+    "jsx": "react-jsx",
+    "strict": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "paths": {
+      "@block12/plan-schema": ["./supabase/functions/_shared/plan-schema/index.ts"]
+    }
+  },
+  "include": [
+    "src",
+    "functions",
+    "supabase/functions/_shared/plan-schema",
+    "vite.config.ts"
+  ],
+  "exclude": [
+    "supabase/functions/_shared/plan-schema/tests/deno_compat.test.ts"
+  ]
+}

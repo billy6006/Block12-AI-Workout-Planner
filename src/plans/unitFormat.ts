@@ -1,0 +1,49 @@
+import type { DisplayUnits } from '@block12/plan-schema';
+
+const KG_PATTERN =
+  /\b(\d+(?:\.\d+)?)(?:\s*[-–]\s*(\d+(?:\.\d+)?))?\s*(?:kg|kgs|kilograms?)\b/gi;
+const LBS_PATTERN =
+  /\b(\d+(?:\.\d+)?)(?:\s*[-–]\s*(\d+(?:\.\d+)?))?\s*(?:lbs?|pounds?)\b/gi;
+
+const LBS_PER_KG = 2.20462;
+
+function roundHalf(value: number): number {
+  return Math.round(value * 2) / 2;
+}
+
+function formatLbsFromKg(kgValue: number): string {
+  const lbs = kgValue * LBS_PER_KG;
+  const rounded = lbs < 10 ? roundHalf(lbs) : Math.round(lbs);
+  return Number.isInteger(rounded) ? String(rounded) : rounded.toFixed(1);
+}
+
+function formatKgFromLbs(lbsValue: number): string {
+  const kg = roundHalf(lbsValue / LBS_PER_KG);
+  return Number.isInteger(kg) ? String(kg) : kg.toFixed(1);
+}
+
+/** Converts inline weight mentions (kg <-> lbs) inside workout descriptions to match selected displayUnits. */
+export function formatWorkoutDescriptionUnits(
+  text: string,
+  displayUnits: DisplayUnits
+): string {
+  if (displayUnits === 'imperial') {
+    return text.replace(KG_PATTERN, (_full, first: string, second?: string) => {
+      const a = formatLbsFromKg(Number(first));
+      if (second) {
+        const b = formatLbsFromKg(Number(second));
+        return `${a}–${b} lbs`;
+      }
+      return `${a} lbs`;
+    });
+  }
+
+  return text.replace(LBS_PATTERN, (_full, first: string, second?: string) => {
+    const a = formatKgFromLbs(Number(first));
+    if (second) {
+      const b = formatKgFromLbs(Number(second));
+      return `${a}–${b} kg`;
+    }
+    return `${a} kg`;
+  });
+}
