@@ -75,6 +75,7 @@ function buildGeminiPrompt(intake: Intake): string {
     '- Return 2 or 3 phases covering Weeks 1 to 12 continuously without gaps or overlaps.',
     `- Each phase has ${intake.trainingDaysPerWeek} sessions numbered dayNumber 1..${intake.trainingDaysPerWeek}.`,
     `- ${sessionRule}`,
+    '- Keep sets between 1 and 8, restSeconds between 30 and 300, repRange concise (e.g. "8-12", "30s", "AMRAP"), and progressionNote concise (5 to 180 chars).',
     `- Write progressionNote weight increments strictly in ${unitPreference}.`,
   ].join('\n');
 }

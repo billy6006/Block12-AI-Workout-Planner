@@ -36,7 +36,22 @@ export type BlueprintValidationResult =
   | { ok: true }
   | { ok: false; reasons: string[] };
 
-const STRIPPED_KEYS = new Set(['$schema', 'additionalProperties', 'propertyNames', 'default']);
+const STRIPPED_KEYS = new Set([
+  '$schema',
+  'additionalProperties',
+  'propertyNames',
+  'default',
+  'minLength',
+  'maxLength',
+  'minItems',
+  'maxItems',
+  'minimum',
+  'maximum',
+  'exclusiveMinimum',
+  'exclusiveMaximum',
+  'pattern',
+  'format',
+]);
 
 function transformSchemaNode(
   node: unknown,
@@ -61,14 +76,6 @@ function transformSchemaNode(
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(record)) {
     if (STRIPPED_KEYS.has(key) || key === '$defs' || key === 'definitions') {
-      continue;
-    }
-    if (key === 'exclusiveMinimum' && typeof value === 'number') {
-      out['minimum'] = value;
-      continue;
-    }
-    if (key === 'exclusiveMaximum' && typeof value === 'number') {
-      out['maximum'] = value;
       continue;
     }
     out[key] = transformSchemaNode(value, defs);

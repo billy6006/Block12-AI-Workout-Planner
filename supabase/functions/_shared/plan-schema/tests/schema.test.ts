@@ -106,13 +106,21 @@ describe('shared plan schema', () => {
     expect(BlueprintSchema.safeParse(bpEmptyRep).success).toBe(false);
   });
 
-  it('strips Draft 2020-12 keywords in normalizeBlueprintJsonSchema', () => {
+  it('strips Draft 2020-12 and state-heavy constraint keywords in normalizeBlueprintJsonSchema', () => {
     const normalized = normalizeBlueprintJsonSchema();
     const json = JSON.stringify(normalized);
     expect(json).not.toContain('"$schema"');
     expect(json).not.toContain('"additionalProperties"');
     expect(json).not.toContain('"$defs"');
+    expect(json).not.toContain('"minLength"');
+    expect(json).not.toContain('"maxLength"');
+    expect(json).not.toContain('"minItems"');
+    expect(json).not.toContain('"maxItems"');
+    expect(json).not.toContain('"minimum"');
+    expect(json).not.toContain('"maximum"');
     expect(normalized.type).toBe('object');
+    expect(normalized.properties).toBeTruthy();
+    expect(normalized.required).toEqual(['programName', 'phases']);
   });
 
   it('validates Week 1-12 contiguity, session counts, and 30 vs 60 min calibration', () => {
