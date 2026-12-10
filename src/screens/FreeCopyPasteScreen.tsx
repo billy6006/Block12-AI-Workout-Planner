@@ -16,7 +16,7 @@ export interface FreeCopyPasteScreenProps {
 export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
   onUseProClick,
 }) => {
-  const { profile, tierStatus, stagePreviewBlueprint, navigate } = useAppStore();
+  const { profile, activePlan, tierStatus, stagePreviewBlueprint, navigate } = useAppStore();
   const intake = profile?.intake;
 
   const [pastedText, setPastedText] = useState('');
@@ -29,15 +29,24 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
 
   if (!intake) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-5 py-8 text-center">
+      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center space-y-3 px-5 py-8 text-center">
         <p className="text-sm text-zinc-300">Complete setup first to generate a workout plan.</p>
         <button
           type="button"
           onClick={() => navigate('/intake')}
-          className="mt-4 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950"
+          className="rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950"
         >
           Go to Setup
         </button>
+        {activePlan && (
+          <button
+            type="button"
+            onClick={() => navigate('/plan')}
+            className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm font-medium text-zinc-200 hover:bg-zinc-800"
+          >
+            Back to Current Plan
+          </button>
+        )}
       </main>
     );
   }
@@ -110,14 +119,25 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
 
   return (
     <main className="mx-auto max-w-md space-y-6 px-5 py-8">
-      <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => navigate('/intake')}
-          className="text-sm font-medium text-zinc-400 hover:text-white"
-        >
-          Edit Setup
-        </button>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          {activePlan && (
+            <button
+              type="button"
+              onClick={() => navigate('/plan')}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+            >
+              Back to Current Plan
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate('/intake')}
+            className="text-sm font-medium text-zinc-400 hover:text-white"
+          >
+            Edit Setup
+          </button>
+        </div>
         <span className="text-xs font-medium text-amber-400">
           {tierStatus === 'pro_active' ? 'Block12 Pro' : 'Free Copy-Paste'}
         </span>

@@ -72,7 +72,7 @@ const SESSION_LENGTH_OPTIONS: Array<{ value: 30 | 60 | 90; label: string }> = [
 ];
 
 export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
-  const { profile, saveDraftStep, completeIntake, navigate } = useAppStore();
+  const { profile, activePlan, saveDraftStep, completeIntake, navigate } = useAppStore();
   const [step, setStep] = useState(1);
   const [error, setError] = useState<string | null>(null);
 
@@ -144,7 +144,7 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
   const handleBack = () => {
     setError(null);
     if (step === 1) {
-      navigate('/');
+      navigate(activePlan ? '/plan' : '/');
       return;
     }
     setStep((s) => s - 1);
@@ -153,14 +153,25 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-between px-5 py-8">
       <div className="space-y-6">
-        <div className="flex items-center justify-between">
-          <button
-            type="button"
-            onClick={handleBack}
-            className="text-sm font-medium text-zinc-400 hover:text-white"
-          >
-            Back
-          </button>
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            {activePlan && (
+              <button
+                type="button"
+                onClick={() => navigate('/plan')}
+                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+              >
+                Back to Current Plan
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={handleBack}
+              className="text-sm font-medium text-zinc-400 hover:text-white"
+            >
+              Back
+            </button>
+          </div>
           <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
             Step {step} of {TOTAL_STEPS}
           </span>

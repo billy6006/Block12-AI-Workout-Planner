@@ -22,6 +22,7 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
     tierStatus,
     quotaStatus,
     profile,
+    activePlan,
     refreshProStatus,
     hydrateUserPreview,
     setLastRequestId,
@@ -180,14 +181,25 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
 
   return (
     <main className="mx-auto max-w-md space-y-6 px-5 py-8">
-      <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => navigate('/generate')}
-          className="text-sm font-medium text-zinc-400 hover:text-white"
-        >
-          Back
-        </button>
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-3">
+          {activePlan && (
+            <button
+              type="button"
+              onClick={() => navigate('/plan')}
+              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+            >
+              Back to Current Plan
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate('/generate')}
+            className="text-sm font-medium text-zinc-400 hover:text-white"
+          >
+            Back
+          </button>
+        </div>
         <span className="text-xs font-semibold text-amber-400">Block12 Pro</span>
       </div>
 

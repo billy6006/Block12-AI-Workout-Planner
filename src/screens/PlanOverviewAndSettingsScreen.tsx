@@ -523,18 +523,17 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               </div>
             </section>
           ) : (
-            <section className="rounded-2xl border border-zinc-800 bg-zinc-900 p-6 text-center">
+            <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 text-center">
               <p className="text-sm text-zinc-300">No active 12-week plan yet.</p>
+              <button
+                type="button"
+                onClick={() => navigate('/generate')}
+                className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
+              >
+                Build New Plan
+              </button>
             </section>
           )}
-
-          <button
-            type="button"
-            onClick={() => navigate('/generate')}
-            className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
-          >
-            Build New Plan
-          </button>
 
           {archivedPlans.length > 0 && (
             <section className="space-y-3">
@@ -568,6 +567,20 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         </div>
       ) : (
         <div className="space-y-4">
+          <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
+            <h2 className="text-base font-semibold text-white">Workout Program</h2>
+            <p className="text-xs text-zinc-400">
+              Create a new 12-week plan. Your current plan remains saved in Archived Plans.
+            </p>
+            <button
+              type="button"
+              onClick={() => navigate('/generate')}
+              className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-amber-400"
+            >
+              Build New Plan
+            </button>
+          </section>
+
           <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
             <h2 className="text-base font-semibold text-white">Workout Weight Units</h2>
             <p className="text-xs text-zinc-400">
