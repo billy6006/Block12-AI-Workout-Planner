@@ -59,13 +59,14 @@ export const App: React.FC = () => {
     case '/delete-account':
       return <AuthScreen mode="delete-account" />;
     case '/':
-    default:
+    default: {
+      const configured = isSupabaseConfigured();
       return (
         <WelcomeScreen
-          onSignInClick={
-            isSupabaseConfigured() ? () => navigate('/auth') : undefined
-          }
+          showAuth={configured}
+          onSignInClick={configured ? () => navigate('/auth') : undefined}
         />
       );
+    }
   }
 };

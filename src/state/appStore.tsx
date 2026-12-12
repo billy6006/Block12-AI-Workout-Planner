@@ -237,6 +237,11 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       setMergeState(null);
+      const landedOnAuth =
+        typeof window !== 'undefined' &&
+        (normalizeRoutePath(window.location.pathname) === '/auth' ||
+          normalizeRoutePath(window.location.pathname) === '/');
+
       if (resolution.kind === 'ready') {
         const userScope: WorkspaceScope = `users/${user.id}`;
         setTierStatus('pro_active');
@@ -256,9 +261,6 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         } else {
           setSyncBadgeState('backed_up');
         }
-        const landedOnAuth =
-          typeof window !== 'undefined' &&
-          normalizeRoutePath(window.location.pathname) === '/auth';
         if (landedOnAuth) {
           const updatedPlans = await listPlans(userScope);
           navigate(updatedPlans.some((p) => p.status === 'active') ? '/plan' : '/intake');
@@ -268,10 +270,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         setActiveScope('guest');
         setSyncBadgeState('paused_pro_lapsed');
         await hydrateWorkspace('guest');
-        if (
-          typeof window !== 'undefined' &&
-          normalizeRoutePath(window.location.pathname) === '/auth'
-        ) {
+        if (landedOnAuth) {
           navigate('/plan');
         }
       } else {
@@ -279,11 +278,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         setActiveScope('guest');
         setSyncBadgeState('local_only');
         await hydrateWorkspace('guest');
-        if (
-          typeof window !== 'undefined' &&
-          normalizeRoutePath(window.location.pathname) === '/auth'
-        ) {
-          navigate('/pro');
+        if (landedOnAuth) {
+          const guestProfile = await getProfile('guest');
+          navigate(guestProfile?.intake ? '/pro' : '/intake');
         }
       }
 

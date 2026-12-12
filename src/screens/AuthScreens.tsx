@@ -22,11 +22,15 @@ type AuthView =
 
 export interface AuthScreenProps {
   mode?: 'auth' | 'delete-account';
+  embedded?: boolean;
 }
 
 const SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || '';
 
-export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
+export const AuthScreen: React.FC<AuthScreenProps> = ({
+  mode = 'auth',
+  embedded = false,
+}) => {
   const {
     userId,
     userEmail,
@@ -268,7 +272,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 onChange={(e) => setPassword(e.target.value)}
                 className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
               />
-              {SITE_KEY && <div ref={turnstileRef} />}
+              {SITE_KEY && (
+                <div className="flex justify-center">
+                  <div ref={turnstileRef} />
+                </div>
+              )}
               <button
                 type="submit"
                 disabled={loading || !captchaToken}
@@ -386,19 +394,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
     }
   };
 
-  return (
-    <main className="mx-auto max-w-md space-y-5 px-5 py-8">
-      <div className="flex items-center justify-between">
-        <button
-          type="button"
-          onClick={() => navigate('/')}
-          className="text-sm font-medium text-[#a8a59e] hover:text-[#f0efe9]"
-        >
-          Back
-        </button>
-        <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">Block12 Account</span>
-      </div>
-
+  const authBody = (
+    <>
       {errorMsg && (
         <p role="alert" className="rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-xs text-[#fb7185]">
           {errorMsg}
@@ -462,7 +459,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               onChange={(e) => setPassword(e.target.value)}
               className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
-            {SITE_KEY && <div ref={turnstileRef} />}
+            {SITE_KEY && (
+              <div className="flex justify-center">
+                <div ref={turnstileRef} />
+              </div>
+            )}
             <button
               type="submit"
               disabled={loading || !captchaToken}
@@ -510,7 +511,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
             I Confirmed — Go to Sign In
           </button>
 
-          {SITE_KEY && <div ref={turnstileRef} />}
+          {SITE_KEY && (
+            <div className="flex justify-center">
+              <div ref={turnstileRef} />
+            </div>
+          )}
           <div className="flex items-center justify-between text-xs">
             <button
               type="button"
@@ -547,7 +552,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               onChange={(e) => setEmail(e.target.value)}
               className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
-            {SITE_KEY && <div ref={turnstileRef} />}
+            {SITE_KEY && (
+              <div className="flex justify-center">
+                <div ref={turnstileRef} />
+              </div>
+            )}
             <button
               type="submit"
               disabled={loading || !captchaToken}
@@ -593,6 +602,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
           </form>
         </section>
       )}
+    </>
+  );
+
+  if (embedded) {
+    return <div className="space-y-4">{authBody}</div>;
+  }
+
+  return (
+    <main className="mx-auto max-w-md space-y-5 px-5 py-8">
+      <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => navigate('/')}
+          className="text-sm font-medium text-[#a8a59e] hover:text-[#f0efe9]"
+        >
+          Back
+        </button>
+        <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">Block12 Account</span>
+      </div>
+
+      {authBody}
     </main>
   );
 };
