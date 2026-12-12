@@ -58,10 +58,10 @@ Deno.test('Deno compatibility: shared schema, normalizer, and invariants execute
     }));
 
   const bp = BlueprintSchema.parse({
-    programName: 'Home Strength 12',
+    programName: 'Home Strength 4',
     phases: [
-      { startWeek: 1, endWeek: 6, phaseName: 'Foundation', sessions: makeSessions() },
-      { startWeek: 7, endWeek: 12, phaseName: 'Progression', sessions: makeSessions() },
+      { startWeek: 1, endWeek: 2, phaseName: 'Foundation', sessions: makeSessions() },
+      { startWeek: 3, endWeek: 4, phaseName: 'Progression', sessions: makeSessions() },
     ],
   });
 

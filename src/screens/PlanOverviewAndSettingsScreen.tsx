@@ -78,7 +78,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     paused_needs_reauth: 'Sign in to resume backup',
   };
   const [selectedWeek, setSelectedWeek] = useState<number>(() =>
-    activePlan ? computeProgramWeek(activePlan.activatedAt) : 1
+    activePlan ? computeProgramWeek(activePlan.activatedAt, Date.now(), activePlan.weeks.length) : 1
   );
   const [selectedDay, setSelectedDay] = useState<number>(1);
   const [logRecords, setLogRecords] = useState<LogMap>({});
@@ -94,7 +94,9 @@ export const PlanOverviewAndSettingsScreen: React.FC<
 
   useEffect(() => {
     if (!activePlan) return;
-    setSelectedWeek(computeProgramWeek(activePlan.activatedAt));
+    setSelectedWeek(
+      computeProgramWeek(activePlan.activatedAt, Date.now(), activePlan.weeks.length)
+    );
     setSelectedDay(1);
     let mounted = true;
     const loadLogs = async () => {
@@ -236,6 +238,35 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   const currentDayCompleted =
     getSessionStatus(selectedWeek, currentSession) === 'complete';
 
+  const totalSetsInSession = currentSession
+    ? currentSession.exercises.reduce((sum, ex) => sum + ex.sets, 0)
+    : 0;
+  const completedSetsInSession = currentSession
+    ? currentSession.exercises.reduce((sum, ex) => {
+        const exSets = logRecords[logKey(selectedWeek, ex.exerciseId)]?.sets ?? [];
+        let done = 0;
+        for (let i = 0; i < ex.sets; i++) {
+          if (exSets[i]?.weight.trim() && exSets[i]?.reps.trim()) {
+            done++;
+          }
+        }
+        return sum + done;
+      }, 0)
+    : 0;
+  const sessionProgressPct =
+    totalSetsInSession > 0
+      ? Math.round((completedSetsInSession / totalSetsInSession) * 100)
+      : 0;
+
+  const syncDotColor =
+    syncBadgeState === 'backed_up'
+      ? 'bg-[#34d399]'
+      : syncBadgeState === 'pending_sync'
+        ? 'bg-[#f59e0b]'
+        : syncBadgeState === 'local_only'
+          ? 'bg-[#78756e]'
+          : 'bg-[#fb7185]';
+
   const today = todayStr();
   const calYear = calMonth.getFullYear();
   const calMonthIdx = calMonth.getMonth();
@@ -257,16 +288,18 @@ export const PlanOverviewAndSettingsScreen: React.FC<
 
   return (
     <main className="mx-auto max-w-md space-y-6 px-5 py-8">
-      <div className="flex items-center justify-between border-b border-zinc-800 pb-4">
-        <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-sm">
+      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-4">
+        <div className="inline-flex rounded-[10px] border border-white/[0.08] bg-[#171614] p-1 text-[13px]">
           <button
             type="button"
             onClick={() => {
               setTab('plan');
               navigate('/plan');
             }}
-            className={`rounded-md px-3 py-1.5 font-medium ${
-              tab === 'plan' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300'
+            className={`rounded-[7px] px-3 py-1 font-medium transition-colors duration-150 ${
+              tab === 'plan'
+                ? 'raised-control text-[#f0efe9]'
+                : 'text-[#a8a59e] hover:text-[#f0efe9]'
             }`}
           >
             My Plan
@@ -277,258 +310,304 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               setTab('settings');
               navigate('/settings');
             }}
-            className={`rounded-md px-3 py-1.5 font-medium ${
-              tab === 'settings' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300'
+            className={`rounded-[7px] px-3 py-1 font-medium transition-colors duration-150 ${
+              tab === 'settings'
+                ? 'raised-control text-[#f0efe9]'
+                : 'text-[#a8a59e] hover:text-[#f0efe9]'
             }`}
           >
             Settings
           </button>
         </div>
 
-        <span className="rounded-full border border-zinc-700 bg-zinc-900 px-2.5 py-1 text-xs text-zinc-300">
-          {SYNC_BADGE_LABELS[syncBadgeState]}
+        <span className="font-mono-tabular inline-flex items-center gap-2 text-[11px] text-[#a8a59e]">
+          <span className={`h-2 w-2 shrink-0 rounded-full ${syncDotColor}`} aria-hidden="true" />
+          <span>{SYNC_BADGE_LABELS[syncBadgeState]}</span>
         </span>
       </div>
 
       {tab === 'plan' ? (
         <div className="space-y-6">
           {activePlan && activeWeekData && currentSession ? (
-            <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h1 className="text-lg font-bold text-white">
-                  {activePlan.programName}
-                </h1>
-
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-label="Open calendar"
-                    onClick={openCalendar}
-                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-950 text-amber-400 transition hover:border-amber-500/60 hover:bg-zinc-800"
-                  >
-                    <svg
-                      xmlns="http://www.w3.org/2000/svg"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="currentColor"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
-                      className="h-4 w-4"
-                      aria-hidden="true"
-                    >
-                      <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
-                      <line x1="16" x2="16" y1="2" y2="6" />
-                      <line x1="8" x2="8" y1="2" y2="6" />
-                      <line x1="3" x2="21" y1="10" y2="10" />
-                    </svg>
-                  </button>
-
-                  <select
-                    aria-label="Program week"
-                    value={selectedWeek}
-                    onChange={(e) => setSelectedWeek(Number(e.target.value))}
-                    className="h-8 rounded-lg border border-zinc-700 bg-zinc-950 px-2 text-xs font-semibold text-amber-400 focus:border-amber-500 focus:outline-none"
-                  >
-                    {Array.from({ length: 12 }, (_, idx) => idx + 1).map((wk) => (
-                      <option key={wk} value={wk}>
-                        Week {wk}
-                      </option>
-                    ))}
-                  </select>
-
-                  <select
-                    aria-label="Workout day"
-                    value={currentSession.dayNumber}
-                    onChange={(e) => setSelectedDay(Number(e.target.value))}
-                    className={`h-8 rounded-lg border px-2 text-xs font-semibold focus:outline-none ${
-                      currentDayCompleted
-                        ? 'border-emerald-500 bg-emerald-950/60 text-emerald-300'
-                        : 'border-zinc-700 bg-zinc-950 text-zinc-100 focus:border-amber-500'
-                    }`}
-                  >
-                    {activeWeekData.sessions.map((sess) => {
-                      const done =
-                        getSessionStatus(selectedWeek, sess) === 'complete';
-                      return (
-                        <option
-                          key={sess.sessionId}
-                          value={sess.dayNumber}
-                          className={
-                            done
-                              ? 'bg-zinc-900 text-emerald-400'
-                              : 'bg-zinc-900 text-zinc-100'
-                          }
-                        >
-                          {done ? `✓ Day ${sess.dayNumber}` : `Day ${sess.dayNumber}`}
-                        </option>
-                      );
-                    })}
-                  </select>
+            <div className="space-y-4">
+              <header className="space-y-3">
+                <div className="flex items-baseline justify-between gap-2">
+                  <h1 className="text-[20px] font-medium leading-snug tracking-[-0.02em] text-[#f0efe9]">
+                    {activePlan.programName}
+                  </h1>
+                  <span className="font-mono-tabular shrink-0 text-xs text-[#a8a59e]">
+                    {completedSetsInSession} / {totalSetsInSession} sets
+                  </span>
                 </div>
-              </div>
 
-              <div className="space-y-3 rounded-xl border border-zinc-800 bg-zinc-950/70 p-3.5">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm font-semibold text-zinc-100">
+                <div className="flex flex-wrap items-center justify-start gap-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Open calendar"
+                      onClick={openCalendar}
+                      className="raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#fbbf24] transition-colors duration-150 hover:border-amber-500/40"
+                    >
+                      <svg
+                        xmlns="http://www.w3.org/2000/svg"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        className="h-4 w-4"
+                        aria-hidden="true"
+                      >
+                        <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
+                        <line x1="16" x2="16" y1="2" y2="6" />
+                        <line x1="8" x2="8" y1="2" y2="6" />
+                        <line x1="3" x2="21" y1="10" y2="10" />
+                      </svg>
+                    </button>
+
+                    <select
+                      aria-label="Program week"
+                      value={selectedWeek}
+                      onChange={(e) => setSelectedWeek(Number(e.target.value))}
+                      className="raised-control font-mono-tabular h-8 rounded-lg px-2 text-xs font-medium text-[#fbbf24] focus:border-[#f59e0b] focus:outline-none"
+                    >
+                      {Array.from(
+                        { length: activePlan.weeks.length },
+                        (_, idx) => idx + 1
+                      ).map((wk) => (
+                        <option key={wk} value={wk} className="bg-[#171614] text-[#f0efe9]">
+                          Week {wk}
+                        </option>
+                      ))}
+                    </select>
+
+                    <select
+                      aria-label="Workout day"
+                      value={currentSession.dayNumber}
+                      onChange={(e) => setSelectedDay(Number(e.target.value))}
+                      className={`font-mono-tabular h-8 rounded-lg border px-2 text-xs font-medium transition-colors duration-150 focus:outline-none ${
+                        currentDayCompleted
+                          ? 'border-[#34d399]/40 bg-[#10b981]/[0.14] text-[#34d399]'
+                          : 'raised-control text-[#f0efe9] focus:border-[#f59e0b]'
+                      }`}
+                    >
+                      {activeWeekData.sessions.map((sess) => {
+                        const done =
+                          getSessionStatus(selectedWeek, sess) === 'complete';
+                        return (
+                          <option
+                            key={sess.sessionId}
+                            value={sess.dayNumber}
+                            className={
+                              done
+                                ? 'bg-[#171614] text-[#34d399]'
+                                : 'bg-[#171614] text-[#f0efe9]'
+                            }
+                          >
+                            {done ? `✓ Day ${sess.dayNumber}` : `Day ${sess.dayNumber}`}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+
+                  <span className="text-[13px] font-medium text-[#a8a59e]">
                     Day {currentSession.dayNumber} · {currentSession.focusLabel}
-                  </p>
+                  </span>
+
                   {currentDayCompleted && (
-                    <span className="rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-xs font-semibold text-emerald-400">
-                      Completed
+                    <span className="font-mono-tabular text-[11px] font-medium text-[#34d399]">
+                      Done
                     </span>
                   )}
                 </div>
 
-                <div className="space-y-3.5">
-                  {currentSession.exercises.map((ex, exIdx) => {
-                    const key = logKey(selectedWeek, ex.exerciseId);
-                    const exSets = logRecords[key]?.sets ?? [];
-                    return (
-                      <div
-                        key={ex.exerciseId}
-                        className="space-y-2 rounded-xl border border-zinc-800/80 bg-zinc-900/60 p-3"
-                      >
+                <div className="h-[3px] w-full overflow-hidden rounded-full bg-[#21201d]">
+                  <div
+                    className={`h-full rounded-full transition-[width,background-color] duration-200 ${
+                      currentDayCompleted ? 'bg-[#34d399]' : 'bg-[#f59e0b]'
+                    }`}
+                    style={{ width: `${sessionProgressPct}%` }}
+                  />
+                </div>
+              </header>
+
+              <div className="space-y-3">
+                {currentSession.exercises.map((ex, exIdx) => {
+                  const key = logKey(selectedWeek, ex.exerciseId);
+                  const exSets = logRecords[key]?.sets ?? [];
+                  return (
+                    <section
+                      key={ex.exerciseId}
+                      className="surface-card overflow-hidden rounded-[14px]"
+                    >
+                      <div className="border-b border-white/[0.06] px-4 pt-3 pb-3">
                         <div className="flex items-baseline justify-between gap-2">
-                          <p className="text-sm font-semibold text-white">
+                          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-[#f0efe9]">
                             {ex.name}
-                          </p>
-                          <span className="shrink-0 text-xs font-medium text-amber-400">
-                            {ex.sets} x {ex.repRange}
+                          </h2>
+                          <span className="font-mono-tabular shrink-0 text-xs font-medium text-[#fbbf24]">
+                            {ex.sets} x {ex.repRange} · {ex.restSeconds}s
                           </span>
                         </div>
-                        <p className="text-xs text-zinc-400">
-                          {formatWorkoutDescriptionUnits(ex.progressionNote, displayUnits)} · Rest {ex.restSeconds}s
+                        <p className="mt-1 text-xs leading-relaxed text-[#78756e]">
+                          {formatWorkoutDescriptionUnits(ex.progressionNote, displayUnits)}
                         </p>
+                      </div>
 
-                        <div className="space-y-2 pt-1">
-                          {Array.from({ length: ex.sets }, (_, setIdx) => {
-                            const entry = exSets[setIdx] ?? {
-                              setNumber: setIdx + 1,
-                              weight: '',
-                              reps: '',
-                            };
-                            const isSetDone = Boolean(
-                              entry.weight.trim() && entry.reps.trim()
-                            );
-                            const prevEntry = setIdx > 0 ? exSets[setIdx - 1] : undefined;
-                            const canPastePrev = Boolean(
-                              prevEntry &&
-                                (prevEntry.weight.trim() || prevEntry.reps.trim())
-                            );
+                      <div className="font-mono-tabular grid grid-cols-[32px_1fr_1fr_52px] gap-2 px-4 pt-2 pb-1 text-[10px] text-[#78756e]">
+                        <span>Set</span>
+                        <span>Weight ({weightUnit})</span>
+                        <span>Reps</span>
+                        <span className="text-right">Fill</span>
+                      </div>
 
-                            return (
-                              <div
-                                key={setIdx}
-                                data-completed={isSetDone ? 'true' : 'false'}
-                                className={`space-y-1.5 rounded-lg border p-2 transition ${
-                                  isSetDone
-                                    ? 'border-emerald-500/50 bg-emerald-950/35'
-                                    : 'border-zinc-800 bg-zinc-950/60'
+                      <div>
+                        {Array.from({ length: ex.sets }, (_, setIdx) => {
+                          const entry = exSets[setIdx] ?? {
+                            setNumber: setIdx + 1,
+                            weight: '',
+                            reps: '',
+                          };
+                          const isSetDone = Boolean(
+                            entry.weight.trim() && entry.reps.trim()
+                          );
+                          const prevEntry = setIdx > 0 ? exSets[setIdx - 1] : undefined;
+                          const canPastePrev = Boolean(
+                            prevEntry &&
+                              (prevEntry.weight.trim() || prevEntry.reps.trim())
+                          );
+
+                          return (
+                            <div
+                              key={setIdx}
+                              data-completed={isSetDone ? 'true' : 'false'}
+                              className={`grid grid-cols-[32px_1fr_1fr_52px] items-center gap-2 border-t border-l-2 border-white/[0.06] px-4 py-2 transition-[background-color,border-color] duration-150 ${
+                                isSetDone
+                                  ? 'border-l-[#34d399] bg-[#10b981]/[0.08]'
+                                  : 'border-l-transparent'
+                              }`}
+                            >
+                              <span
+                                className={`font-mono-tabular text-xs font-medium ${
+                                  isSetDone ? 'text-[#34d399]' : 'text-[#78756e]'
                                 }`}
                               >
-                                <div className="flex items-center justify-between">
-                                  <span
-                                    className={`text-xs font-semibold ${
-                                      isSetDone ? 'text-emerald-400' : 'text-zinc-400'
-                                    }`}
-                                  >
-                                    {isSetDone ? `✓ Set ${setIdx + 1}` : `Set ${setIdx + 1}`}
-                                  </span>
+                                {isSetDone ? `✓ ${setIdx + 1}` : setIdx + 1}
+                              </span>
 
-                                  {canPastePrev && prevEntry && (
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
-                                          weight: prevEntry.weight,
-                                          reps: prevEntry.reps,
-                                        });
-                                        focusInput(
-                                          getNextWeightKey(currentSession, exIdx, setIdx)
-                                        );
-                                      }}
-                                      className="rounded border border-zinc-700 bg-zinc-900 px-2 py-0.5 text-[11px] font-medium text-amber-300 hover:border-amber-500/50 hover:bg-zinc-800"
-                                    >
-                                      Paste prev ({prevEntry.weight || '0'} x{' '}
-                                      {prevEntry.reps || '0'})
-                                    </button>
-                                  )}
-                                </div>
+                              <input
+                                ref={(el) => {
+                                  inputRefs.current[
+                                    inputRefKey(ex.exerciseId, setIdx, 'weight')
+                                  ] = el;
+                                }}
+                                aria-label={`${ex.name} Set ${setIdx + 1} weight`}
+                                type="text"
+                                inputMode="decimal"
+                                enterKeyHint="next"
+                                placeholder={`Weight (${weightUnit})`}
+                                value={entry.weight}
+                                onChange={(e) =>
+                                  updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
+                                    weight: e.target.value,
+                                  })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    focusInput(
+                                      inputRefKey(ex.exerciseId, setIdx, 'reps')
+                                    );
+                                  }
+                                }}
+                                className={`font-mono-tabular h-9 w-full rounded-lg border bg-[#121110] px-2 text-[13px] text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none ${
+                                  isSetDone
+                                    ? 'border-[#34d399]/30'
+                                    : 'border-white/[0.08]'
+                                }`}
+                              />
 
-                                <div className="grid grid-cols-2 gap-2">
-                                  <input
-                                    ref={(el) => {
-                                      inputRefs.current[
-                                        inputRefKey(ex.exerciseId, setIdx, 'weight')
-                                      ] = el;
-                                    }}
-                                    aria-label={`${ex.name} Set ${setIdx + 1} weight`}
-                                    type="text"
-                                    inputMode="decimal"
-                                    enterKeyHint="next"
-                                    placeholder={`Weight (${weightUnit})`}
-                                    value={entry.weight}
-                                    onChange={(e) =>
-                                      updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
-                                        weight: e.target.value,
-                                      })
-                                    }
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        focusInput(
-                                          inputRefKey(ex.exerciseId, setIdx, 'reps')
-                                        );
-                                      }
-                                    }}
-                                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
-                                  />
-                                  <input
-                                    ref={(el) => {
-                                      inputRefs.current[
-                                        inputRefKey(ex.exerciseId, setIdx, 'reps')
-                                      ] = el;
-                                    }}
-                                    aria-label={`${ex.name} Set ${setIdx + 1} reps`}
-                                    type="text"
-                                    inputMode="numeric"
-                                    enterKeyHint="next"
-                                    placeholder={`Reps (${ex.repRange})`}
-                                    value={entry.reps}
-                                    onChange={(e) =>
-                                      updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
-                                        reps: e.target.value,
-                                      })
-                                    }
-                                    onKeyDown={(e) => {
-                                      if (e.key === 'Enter') {
-                                        e.preventDefault();
-                                        focusInput(
-                                          getNextWeightKey(currentSession, exIdx, setIdx)
-                                        );
-                                      }
-                                    }}
-                                    className="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-2.5 py-1.5 text-xs text-white placeholder:text-zinc-500 focus:border-amber-500 focus:outline-none"
-                                  />
-                                </div>
-                              </div>
-                            );
-                          })}
-                        </div>
+                              <input
+                                ref={(el) => {
+                                  inputRefs.current[
+                                    inputRefKey(ex.exerciseId, setIdx, 'reps')
+                                  ] = el;
+                                }}
+                                aria-label={`${ex.name} Set ${setIdx + 1} reps`}
+                                type="text"
+                                inputMode="numeric"
+                                enterKeyHint="next"
+                                placeholder={ex.repRange}
+                                value={entry.reps}
+                                onChange={(e) =>
+                                  updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
+                                    reps: e.target.value,
+                                  })
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    focusInput(
+                                      getNextWeightKey(currentSession, exIdx, setIdx)
+                                    );
+                                  }
+                                }}
+                                className={`font-mono-tabular h-9 w-full rounded-lg border bg-[#121110] px-2 text-[13px] text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none ${
+                                  isSetDone
+                                    ? 'border-[#34d399]/30'
+                                    : 'border-white/[0.08]'
+                                }`}
+                              />
+
+                              {isSetDone ? (
+                                <span className="font-mono-tabular text-right text-[11px] text-[#34d399]">
+                                  Done
+                                </span>
+                              ) : canPastePrev && prevEntry ? (
+                                <button
+                                  type="button"
+                                  aria-label={`Paste prev (${prevEntry.weight || '0'} x ${
+                                    prevEntry.reps || '0'
+                                  })`}
+                                  title={`Paste prev (${prevEntry.weight || '0'} x ${
+                                    prevEntry.reps || '0'
+                                  })`}
+                                  onClick={() => {
+                                    updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
+                                      weight: prevEntry.weight,
+                                      reps: prevEntry.reps,
+                                    });
+                                    focusInput(
+                                      getNextWeightKey(currentSession, exIdx, setIdx)
+                                    );
+                                  }}
+                                  className="raised-control font-mono-tabular h-7 rounded-md px-1 text-[11px] font-medium text-[#fbbf24] hover:border-amber-500/35"
+                                >
+                                  Prev
+                                </button>
+                              ) : (
+                                <span className="font-mono-tabular text-right text-[11px] text-[#78756e]">
+                                  —
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
-                    );
-                  })}
-                </div>
+                    </section>
+                  );
+                })}
               </div>
-            </section>
+            </div>
           ) : (
-            <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-6 text-center">
-              <p className="text-sm text-zinc-300">No active 12-week plan yet.</p>
+            <section className="surface-card space-y-3 rounded-[14px] p-6 text-center">
+              <p className="text-sm text-[#a8a59e]">No active 4-week plan yet.</p>
               <button
                 type="button"
                 onClick={() => navigate('/generate')}
-                className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
+                className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
               >
                 Build New Plan
               </button>
@@ -537,25 +616,25 @@ export const PlanOverviewAndSettingsScreen: React.FC<
 
           {archivedPlans.length > 0 && (
             <section className="space-y-3">
-              <h2 className="text-sm font-semibold uppercase tracking-wide text-zinc-400">
+              <h2 className="text-sm font-medium text-[#a8a59e]">
                 Archived Plans ({archivedPlans.length})
               </h2>
               <ul className="space-y-2">
                 {archivedPlans.map((plan) => (
                   <li
                     key={plan.id}
-                    className="flex items-center justify-between rounded-xl border border-zinc-800 bg-zinc-900 px-4 py-3"
+                    className="surface-card flex items-center justify-between rounded-[14px] px-4 py-3"
                   >
                     <div>
-                      <p className="text-sm font-medium text-white">{plan.programName}</p>
-                      <p className="text-xs text-zinc-400">
+                      <p className="text-sm font-medium text-[#f0efe9]">{plan.programName}</p>
+                      <p className="text-xs text-[#78756e]">
                         Saved {new Date(plan.createdAt).toLocaleDateString()}
                       </p>
                     </div>
                     <button
                       type="button"
                       onClick={() => void removeArchivedPlan(plan.id)}
-                      className="text-xs font-medium text-rose-300 hover:text-rose-200"
+                      className="text-xs font-medium text-[#fb7185] hover:underline"
                     >
                       Delete archived plan
                     </button>
@@ -567,58 +646,67 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         </div>
       ) : (
         <div className="space-y-4">
-          <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-            <h2 className="text-base font-semibold text-white">Workout Program</h2>
-            <p className="text-xs text-zinc-400">
-              Create a new 12-week plan. Your current plan remains saved in Archived Plans.
-            </p>
-            <button
-              type="button"
-              onClick={() => navigate('/generate')}
-              className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 transition hover:bg-amber-400"
-            >
-              Build New Plan
-            </button>
-          </section>
+          <section className="surface-card overflow-hidden rounded-[14px]">
+            <div className="flex items-center justify-between gap-3 border-b border-white/[0.06] px-4 py-4">
+              <div>
+                <h2 className="text-sm font-semibold text-[#f0efe9]">Workout Program</h2>
+                <p className="mt-1 text-xs text-[#78756e]">
+                  Create a new 4-week plan. Current moves to Archived Plans.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => navigate('/generate')}
+                className="raised-control h-8 shrink-0 rounded-lg px-3 text-xs font-medium text-[#f0efe9] transition-colors duration-150 hover:border-white/20"
+              >
+                Build New Plan
+              </button>
+            </div>
 
-          <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-            <h2 className="text-base font-semibold text-white">Workout Weight Units</h2>
-            <p className="text-xs text-zinc-400">
-              Choose whether weight inputs, progression descriptions, and new AI prompts display in lbs or kg.
-            </p>
-            <div className="grid grid-cols-2 gap-2.5">
-              {(
-                [
-                  { value: 'imperial', label: 'Pounds (lbs)' },
-                  { value: 'metric', label: 'Kilograms (kg)' },
-                ] as Array<{ value: DisplayUnits; label: string }>
-              ).map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  aria-pressed={displayUnits === opt.value}
-                  onClick={() => void updateDisplayUnits(opt.value)}
-                  className={`rounded-xl border px-3 py-2.5 text-sm font-semibold transition ${
-                    displayUnits === opt.value
-                      ? 'border-amber-500 bg-amber-500/15 text-amber-300'
-                      : 'border-zinc-700 bg-zinc-950 text-zinc-300 hover:bg-zinc-800'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-3 px-4 py-4">
+              <div>
+                <h2 className="text-sm font-semibold text-[#f0efe9]">Weight Units</h2>
+                <p className="mt-1 text-xs text-[#78756e]">
+                  Inputs, cues &amp; AI prompts
+                </p>
+              </div>
+              <div className="inline-flex rounded-[10px] border border-white/[0.08] bg-[#121110] p-1">
+                {(
+                  [
+                    { value: 'imperial', short: 'lbs', label: 'Pounds (lbs)' },
+                    { value: 'metric', short: 'kg', label: 'Kilograms (kg)' },
+                  ] as Array<{ value: DisplayUnits; short: string; label: string }>
+                ).map((opt) => (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    aria-label={opt.label}
+                    aria-pressed={displayUnits === opt.value}
+                    onClick={() => void updateDisplayUnits(opt.value)}
+                    className={`rounded-[7px] px-3 py-1 text-xs font-medium transition-colors duration-150 ${
+                      displayUnits === opt.value
+                        ? 'raised-control text-[#f0efe9]'
+                        : 'text-[#a8a59e] hover:text-[#f0efe9]'
+                    }`}
+                  >
+                    {opt.short}
+                  </button>
+                ))}
+              </div>
             </div>
           </section>
 
-          <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-            <h2 className="text-base font-semibold text-white">Local Backup &amp; Data</h2>
-            <p className="text-xs text-zinc-400">
-              Free plans stay inside browser storage on this device. Export a backup copy before clearing browser site data.
-            </p>
+          <section className="surface-card space-y-3 rounded-[14px] p-4">
+            <div>
+              <h2 className="text-sm font-semibold text-[#f0efe9]">Local Backup &amp; Data</h2>
+              <p className="mt-1 text-xs text-[#78756e]">
+                Free plans stay inside browser storage on this device. Export a backup copy before clearing browser site data.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => void handleExportJson()}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-3 text-sm font-medium text-white hover:bg-zinc-700"
+              className="raised-control h-11 w-full rounded-[10px] px-4 text-sm font-medium text-[#f0efe9] transition-colors duration-150 hover:border-white/20"
             >
               Export local backup (.json)
             </button>
@@ -627,27 +715,27 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               <button
                 type="button"
                 onClick={() => setConfirmClear(true)}
-                className="w-full rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-3 text-sm font-medium text-rose-200"
+                className="h-11 w-full rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] px-4 text-sm font-medium text-[#fb7185] transition-colors duration-150 hover:bg-[#f43f5e]/20"
               >
                 Clear local data
               </button>
             ) : (
-              <div className="space-y-2 rounded-xl border border-rose-500/40 bg-rose-950/50 p-3">
-                <p className="text-xs text-rose-100">
+              <div className="space-y-3 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3">
+                <p className="text-xs text-[#f0efe9]">
                   Remove all local Free plans and setup answers on this device?
                 </p>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => void resetLocalWorkspace()}
-                    className="rounded-lg bg-rose-500 px-3 py-2 text-xs font-semibold text-white"
+                    className="h-9 rounded-lg bg-[#fb7185] px-3 text-xs font-semibold text-[#10100f]"
                   >
                     Confirm Clear
                   </button>
                   <button
                     type="button"
                     onClick={() => setConfirmClear(false)}
-                    className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-2 text-xs text-zinc-300"
+                    className="raised-control h-9 rounded-lg px-3 text-xs text-[#a8a59e]"
                   >
                     Cancel
                   </button>
@@ -657,16 +745,16 @@ export const PlanOverviewAndSettingsScreen: React.FC<
           </section>
 
           {isSupabaseConfigured() && (
-            <section className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-              <div className="flex items-center justify-between">
-                <h2 className="text-base font-semibold text-white">Account &amp; Pro Cloud</h2>
+            <section className="surface-card space-y-3 rounded-[14px] p-4">
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="text-sm font-semibold text-[#f0efe9]">Account &amp; Pro Cloud</h2>
                 {userEmail && (
-                  <span className="text-xs text-zinc-400">{userEmail}</span>
+                  <span className="font-mono-tabular text-xs text-[#78756e]">{userEmail}</span>
                 )}
               </div>
 
               {settingsMsg && (
-                <p className="rounded-lg border border-zinc-700 bg-zinc-950 p-2.5 text-xs text-amber-200">
+                <p className="rounded-lg border border-white/[0.08] bg-[#121110] p-3 text-xs text-[#fbbf24]">
                   {settingsMsg}
                 </p>
               )}
@@ -675,7 +763,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 <div className="space-y-2">
                   {tierStatus === 'pro_active' && (
                     <>
-                      <p className="text-xs text-emerald-300">
+                      <p className="font-mono-tabular text-xs text-[#34d399]">
                         Pro Active · {quotaStatus?.remaining_plans ?? 3} of 3 AI plans remaining this cycle
                       </p>
                       <div className="grid grid-cols-2 gap-2">
@@ -688,7 +776,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                               )
                             )
                           }
-                          className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700"
+                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20"
                         >
                           Sync now
                         </button>
@@ -699,7 +787,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                               setSettingsMsg('Restored latest plans from cloud backup.')
                             )
                           }
-                          className="rounded-xl border border-zinc-700 bg-zinc-800 px-3 py-2.5 text-xs font-semibold text-white hover:bg-zinc-700"
+                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20"
                         >
                           Restore from Cloud
                         </button>
@@ -711,7 +799,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     <button
                       type="button"
                       onClick={() => navigate('/pro')}
-                      className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950"
+                      className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24]"
                     >
                       Renew Pro to Sync &amp; Restore
                     </button>
@@ -721,7 +809,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     <button
                       type="button"
                       onClick={() => navigate('/pro')}
-                      className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950"
+                      className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24]"
                     >
                       Upgrade to Block12 Pro
                     </button>
@@ -734,7 +822,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                         setSettingsMsg(err instanceof Error ? err.message : 'Unable to open billing portal.')
                       )
                     }
-                    className="w-full rounded-xl border border-zinc-700 bg-zinc-800 px-4 py-2.5 text-xs font-medium text-white hover:bg-zinc-700"
+                    className="raised-control h-10 w-full rounded-[10px] px-4 text-xs font-medium text-[#f0efe9] hover:border-white/20"
                   >
                     Manage Subscription (Stripe Portal)
                   </button>
@@ -747,14 +835,14 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                           if (!res.signedOut) setShowSignOutGuard(true);
                         });
                       }}
-                      className="rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                      className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9]"
                     >
                       Sign Out
                     </button>
                     <button
                       type="button"
                       onClick={() => navigate('/delete-account')}
-                      className="rounded-xl border border-rose-500/40 bg-rose-950/30 px-3 py-2.5 text-xs font-medium text-rose-200"
+                      className="h-10 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] px-3 text-xs font-medium text-[#fb7185]"
                     >
                       Delete Account
                     </button>
@@ -764,7 +852,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 <button
                   type="button"
                   onClick={() => navigate('/auth')}
-                  className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
+                  className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
                 >
                   Sign In / Create Pro Account
                 </button>
@@ -781,7 +869,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   void navigator.clipboard?.writeText(text);
                   setSettingsMsg('Copied non-PII support diagnostics to clipboard.');
                 }}
-                className="w-full rounded-xl border border-zinc-800 bg-zinc-950 px-4 py-2 text-xs text-zinc-400 hover:text-zinc-200"
+                className="h-9 w-full rounded-lg border border-white/[0.06] bg-[#121110] px-4 text-xs text-[#78756e] hover:text-[#a8a59e]"
               >
                 Copy Diagnostics
               </button>
@@ -815,7 +903,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
           }}
           className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-3 sm:items-center"
         >
-          <div className="max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-2xl border border-zinc-800 bg-zinc-900 p-4 shadow-2xl">
+          <div className="surface-card max-h-[90vh] w-full max-w-md space-y-3 overflow-y-auto rounded-[14px] p-4 shadow-2xl">
             <div className="flex items-center gap-2">
               <button
                 type="button"
@@ -823,11 +911,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 onClick={() =>
                   setCalMonth(new Date(calYear, calMonthIdx - 1, 1))
                 }
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-950 text-base text-zinc-200 hover:bg-zinc-800"
+                className="raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg text-base text-[#a8a59e] hover:text-[#f0efe9]"
               >
                 ‹
               </button>
-              <h2 className="flex-1 text-center text-sm font-bold text-white">
+              <h2 className="flex-1 text-center text-sm font-semibold text-[#f0efe9]">
                 {calMonth.toLocaleDateString(undefined, {
                   month: 'long',
                   year: 'numeric',
@@ -839,7 +927,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 onClick={() =>
                   setCalMonth(new Date(calYear, calMonthIdx + 1, 1))
                 }
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-950 text-base text-zinc-200 hover:bg-zinc-800"
+                className="raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg text-base text-[#a8a59e] hover:text-[#f0efe9]"
               >
                 ›
               </button>
@@ -847,18 +935,18 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 type="button"
                 aria-label="Close calendar"
                 onClick={() => setCalOpen(false)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700 bg-zinc-950 text-xs text-zinc-300 hover:bg-zinc-800"
+                className="raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs text-[#a8a59e] hover:text-[#f0efe9]"
               >
                 ✕
               </button>
             </div>
 
-            <p className="text-center text-xs text-zinc-400">
+            <p className="font-mono-tabular text-center text-xs text-[#78756e]">
               {schedule.completedCount} / {schedule.total} workouts completed
-              {nextUpText ? ` • ${nextUpText}` : ''}
+              {nextUpText ? ` · ${nextUpText}` : ''}
             </p>
 
-            <div className="grid grid-cols-7 gap-1 text-center text-[11px] font-semibold text-zinc-400">
+            <div className="font-mono-tabular grid grid-cols-7 gap-1 text-center text-[11px] font-medium text-[#78756e]">
               {WEEKDAYS.map((dow) => (
                 <div key={dow}>{dow}</div>
               ))}
@@ -889,19 +977,19 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     type="button"
                     aria-label={key}
                     onClick={() => setCalSelected(key)}
-                    className={`flex h-11 flex-col items-center justify-between rounded-lg border p-1 text-xs transition ${
+                    className={`font-mono-tabular flex h-11 flex-col items-center justify-between rounded-lg border p-1 text-xs transition-colors duration-150 ${
                       hasDone
-                        ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                        ? 'border-[#34d399]/40 bg-[#10b981]/[0.14] text-[#34d399]'
                         : items.length > 0
-                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
-                          : 'border-zinc-800 bg-zinc-950 text-zinc-300 hover:border-zinc-700'
-                    } ${isToday ? 'ring-1 ring-inset ring-zinc-100' : ''} ${
-                      isSelected ? 'outline-2 outline-offset-1 outline-amber-400' : ''
+                          ? 'border-[#f59e0b]/35 bg-[#f59e0b]/[0.14] text-[#fbbf24]'
+                          : 'border-white/[0.06] bg-[#121110] text-[#a8a59e] hover:border-white/15'
+                    } ${isToday ? 'ring-1 ring-inset ring-[#f0efe9]' : ''} ${
+                      isSelected ? 'outline-2 outline-offset-1 outline-[#fbbf24]' : ''
                     }`}
                   >
                     <span className="leading-none">{dayNum}</span>
                     {tag && (
-                      <span className="text-[9px] font-bold leading-none whitespace-nowrap">
+                      <span className="text-[10px] font-medium leading-none whitespace-nowrap">
                         {tag}
                       </span>
                     )}
@@ -910,24 +998,24 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               })}
             </div>
 
-            <div className="flex items-center justify-center gap-4 pt-1 text-[11px] text-zinc-400">
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-emerald-500" />
+            <div className="flex items-center justify-center gap-4 pt-1 text-[11px] text-[#78756e]">
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-[#34d399]" />
                 Completed
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full bg-amber-500" />
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full bg-[#f59e0b]" />
                 Planned
               </span>
-              <span className="inline-flex items-center gap-1.5">
-                <span className="h-2.5 w-2.5 rounded-full ring-2 ring-inset ring-zinc-100" />
+              <span className="inline-flex items-center gap-2">
+                <span className="h-2 w-2 rounded-full ring-2 ring-inset ring-[#f0efe9]" />
                 Today
               </span>
             </div>
 
             {!schedule.hasAnyCompleted && (
-              <div className="flex items-center justify-between gap-2 rounded-xl border border-zinc-800 bg-zinc-950/70 px-3 py-2 text-xs">
-                <label htmlFor="program-start-date" className="text-zinc-300">
+              <div className="flex items-center justify-between gap-2 rounded-[10px] border border-white/[0.06] bg-[#121110] px-3 py-2 text-xs">
+                <label htmlFor="program-start-date" className="text-[#a8a59e]">
                   Program start date
                 </label>
                 <input
@@ -942,13 +1030,13 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     setCalSelected(val);
                     void updateProgramStartDate(val);
                   }}
-                  className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-white"
+                  className="font-mono-tabular rounded-lg border border-white/[0.08] bg-[#21201d] px-2 py-1 text-xs text-[#f0efe9]"
                 />
               </div>
             )}
 
-            <div className="space-y-2 border-t border-zinc-800 pt-3">
-              <p className="text-xs font-semibold text-white">
+            <div className="space-y-2 border-t border-white/[0.06] pt-3">
+              <p className="text-xs font-semibold text-[#f0efe9]">
                 {parseDate(calSelected).toLocaleDateString(undefined, {
                   weekday: 'long',
                   month: 'long',
@@ -961,19 +1049,19 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   {selectedCalItems.map((item) => (
                     <li
                       key={`${item.weekNumber}-${item.dayNumber}`}
-                      className={`flex items-center justify-between gap-3 rounded-xl border border-l-4 border-zinc-800 bg-zinc-950 p-3 ${
+                      className={`flex items-center justify-between gap-3 rounded-[10px] border border-l-4 border-white/[0.06] bg-[#121110] p-3 ${
                         item.status === 'done'
-                          ? 'border-l-emerald-500'
-                          : 'border-l-amber-500'
+                          ? 'border-l-[#34d399]'
+                          : 'border-l-[#f59e0b]'
                       }`}
                     >
                       <div>
-                        <p className="text-sm font-semibold text-white">
+                        <p className="text-sm font-medium text-[#f0efe9]">
                           {item.status === 'done' ? '✓ ' : ''}Day {item.dayNumber} ·{' '}
                           {item.session.focusLabel}
                         </p>
-                        <p className="text-xs text-zinc-400">
-                          Week {item.weekNumber} •{' '}
+                        <p className="font-mono-tabular text-xs text-[#78756e]">
+                          Week {item.weekNumber} ·{' '}
                           {item.status === 'done' ? 'Completed' : 'Planned'}
                         </p>
                       </div>
@@ -984,7 +1072,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                           setSelectedDay(item.dayNumber);
                           setCalOpen(false);
                         }}
-                        className="shrink-0 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-amber-300 hover:bg-zinc-800"
+                        className="raised-control shrink-0 rounded-lg px-3 py-1 text-xs font-medium text-[#fbbf24] hover:border-amber-500/35"
                       >
                         Open
                       </button>
@@ -992,7 +1080,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   ))}
                 </ul>
               ) : (
-                <p className="text-xs text-zinc-400">No workout on this day.</p>
+                <p className="text-xs text-[#78756e]">No workout on this day.</p>
               )}
             </div>
           </div>

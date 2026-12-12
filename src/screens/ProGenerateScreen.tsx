@@ -107,16 +107,16 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
 
   if (mode === 'success') {
     return (
-      <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center space-y-4 px-5 py-8 text-center">
-        <h1 className="text-xl font-bold text-white">Activating Block12 Pro</h1>
-        <p className="text-sm text-zinc-300">
+      <main className="mx-auto flex min-h-screen max-w-md sm:max-w-lg flex-col justify-center space-y-4 px-5 py-8 text-center">
+        <h1 className="text-xl font-medium text-[#f0efe9]">Activating Block12 Pro</h1>
+        <p className="text-sm text-[#a8a59e]">
           {statusMessage ?? 'Checking subscription status...'}
         </p>
         {!busy && (
           <button
             type="button"
             onClick={() => navigate('/pro')}
-            className="rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950"
+            className="h-11 rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24]"
           >
             Continue to One-Tap AI
           </button>
@@ -180,14 +180,14 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
     : 'next billing cycle';
 
   return (
-    <main className="mx-auto max-w-md space-y-6 px-5 py-8">
+    <main className="mx-auto max-w-md sm:max-w-lg sm:py-12 space-y-6 px-5 py-8">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2">
           {activePlan && (
             <button
               type="button"
               onClick={() => navigate('/plan')}
-              className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+              className="raised-control h-8 rounded-lg px-3 text-xs font-medium text-[#f0efe9] transition-colors duration-150 hover:border-white/20"
             >
               Back to Current Plan
             </button>
@@ -195,90 +195,110 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
           <button
             type="button"
             onClick={() => navigate('/generate')}
-            className="text-sm font-medium text-zinc-400 hover:text-white"
+            className="h-8 px-2 text-[13px] font-medium text-[#a8a59e] hover:text-[#f0efe9]"
           >
             Back
           </button>
         </div>
-        <span className="text-xs font-semibold text-amber-400">Block12 Pro</span>
+        <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">Block12 Pro</span>
       </div>
 
       <header className="space-y-2">
-        <h1 className="text-2xl font-bold text-white">One-Tap AI Plan Generation</h1>
-        <p className="text-sm text-zinc-300">
-          Build your tailored 12-week program in one tap with automatic Cloud Backup across devices.
+        <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+          One-Tap AI Plan Generation
+        </h1>
+        <p className="text-sm text-[#a8a59e]">
+          Generate a tailored 4-week program in one tap with automatic Cloud Backup
         </p>
       </header>
 
       {tierStatus === 'pro_active' && userId ? (
-        <section className="space-y-4 rounded-2xl border border-amber-500/40 bg-zinc-900 p-5">
+        <section className="surface-card space-y-4 rounded-[14px] p-4">
           <div className="flex items-center justify-between text-xs">
-            <span className="font-semibold text-emerald-300">Pro Active</span>
-            <span className="text-zinc-300">
-              {remaining} of 3 plans left · resets {resetDateText}
+            <span className="font-mono-tabular inline-flex items-center gap-2 font-medium text-[#34d399]">
+              <span className="h-2 w-2 rounded-full bg-[#34d399]" aria-hidden="true" />
+              Pro Active
+            </span>
+            <span className="font-mono-tabular text-[#a8a59e]">
+              {remaining} / 3 plans · resets {resetDateText}
             </span>
           </div>
 
-          <p className="text-xs text-zinc-400">
-            Generating a complete 12-week plan uses 1 of your 3 monthly AI credits. Failed attempts do not consume a credit.
+          <div className="grid grid-cols-3 gap-2" aria-hidden="true">
+            {[0, 1, 2].map((idx) => (
+              <span
+                key={idx}
+                className={`h-1 rounded-full ${
+                  idx < remaining ? 'bg-[#f59e0b]' : 'bg-[#21201d]'
+                }`}
+              />
+            ))}
+          </div>
+
+          <p className="text-xs text-[#78756e]">
+            Uses 1 of 3 monthly AI credits per completed 4-week plan. Failed attempts never count.
           </p>
 
           <button
             type="button"
             disabled={busy || remaining <= 0}
             onClick={() => void handleGenerateOneTap()}
-            className="w-full rounded-xl bg-amber-500 px-5 py-3.5 text-base font-semibold text-zinc-950 transition hover:bg-amber-400 disabled:opacity-50"
+            className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24] disabled:opacity-50"
           >
-            {busy ? 'Generating your 12-week plan...' : 'Generate Plan with AI (1-Tap)'}
+            {busy ? 'Generating your 4-week plan...' : 'Generate Plan with AI (1-Tap)'}
           </button>
 
           {remaining <= 0 && (
-            <p className="text-xs text-amber-300">
+            <p className="text-xs text-[#fbbf24]">
               Monthly limit reached (3/3 used). Resets {resetDateText}, or use Free Copy-Paste anytime below.
             </p>
           )}
         </section>
       ) : (
-        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-          <h2 className="text-base font-semibold text-white">Unlock Block12 Pro Monthly</h2>
-          <ul className="space-y-2 text-xs text-zinc-300">
-            <li>• Up to 3 One-Tap AI 12-week plans per billing cycle</li>
-            <li>• Encrypted Cloud Backup &amp; sync across phone and desktop</li>
-            <li>• Cancel anytime from Settings → Manage Subscription</li>
-          </ul>
-          <p className="text-[11px] text-zinc-400">
-            Recurring monthly subscription billed via Stripe Checkout until canceled.
-          </p>
+        <section className="surface-card overflow-hidden rounded-[14px]">
+          <div className="space-y-3 border-b border-white/[0.06] p-4">
+            <h2 className="text-base font-semibold text-[#f0efe9]">Block12 Pro</h2>
+            <ul className="space-y-2 text-[13px] text-[#a8a59e]">
+              <li>Up to 3 One-Tap AI 4-week plans per month</li>
+              <li>Cloud Backup &amp; sync across phone and desktop</li>
+              <li>Cancel anytime in Settings → Manage Subscription</li>
+            </ul>
+          </div>
+          <div className="space-y-3 p-4">
+            <p className="text-xs text-[#78756e]">
+              Recurring monthly subscription billed via Stripe Checkout until canceled
+            </p>
 
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleStartCheckout()}
-            className="w-full rounded-xl bg-amber-500 px-5 py-3.5 text-base font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-60"
-          >
-            {!userId
-              ? 'Sign In / Verify Email to Subscribe'
-              : busy
-                ? 'Opening Stripe Checkout...'
-                : 'Subscribe Monthly via Stripe'}
-          </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleStartCheckout()}
+              className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24] disabled:opacity-60"
+            >
+              {!userId
+                ? 'Sign In / Verify Email to Subscribe'
+                : busy
+                  ? 'Opening Stripe Checkout...'
+                  : 'Subscribe Monthly via Stripe'}
+            </button>
+          </div>
         </section>
       )}
 
       {errorBanner && (
         <div
           role="alert"
-          className="space-y-2 rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200"
+          className="space-y-2 rounded-[14px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-xs text-[#fb7185]"
         >
-          <p className="font-medium">{errorBanner.message}</p>
-          <p className="text-rose-300/80">Support Ref: {errorBanner.requestId}</p>
+          <p className="font-medium text-[#f0efe9]">{errorBanner.message}</p>
+          <p className="font-mono-tabular text-[#fb7185]">Support Ref: {errorBanner.requestId}</p>
           {errorBanner.errorCode === 'in_flight' && userId && (
             <button
               type="button"
               onClick={() => {
                 void resetInFlightGeneration(userId).then(() => setErrorBanner(null));
               }}
-              className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-semibold text-amber-300 hover:bg-amber-500/25"
+              className="rounded-lg border border-[#f59e0b]/35 bg-[#f59e0b]/[0.14] px-3 py-1 font-semibold text-[#fbbf24] hover:bg-[#f59e0b]/25"
             >
               Start Fresh Request
             </button>
@@ -289,7 +309,7 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
       <button
         type="button"
         onClick={() => navigate('/generate')}
-        className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm font-medium text-zinc-200 hover:bg-zinc-800"
+        className="raised-control h-11 w-full rounded-[10px] px-4 text-sm font-medium text-[#f0efe9] transition-colors duration-150 hover:border-white/20"
       >
         Use Free Copy-Paste Instead
       </button>

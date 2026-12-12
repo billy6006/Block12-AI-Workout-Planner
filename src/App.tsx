@@ -33,7 +33,7 @@ export const App: React.FC = () => {
 
   if (!ready) {
     return (
-      <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-4 text-zinc-300">
+      <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-4 text-[#a8a59e]">
         <p className="text-sm font-medium">Loading your workspace...</p>
       </main>
     );

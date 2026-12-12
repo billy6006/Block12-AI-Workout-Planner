@@ -1,16 +1,55 @@
 @import "tailwindcss";
 
+:root {
+  --canvas: #10100f;
+  --surface: #171614;
+  --raised: #21201d;
+  --input-bg: #121110;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --hairline-soft: rgba(255, 255, 255, 0.06);
+  --edge-light: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
 @layer base {
   html {
     color-scheme: dark;
+    font-family: var(--font-sans);
   }
 
   html,
   body {
     min-height: 100%;
+    background-color: var(--canvas);
+    color: #f0efe9;
     padding-top: env(safe-area-inset-top);
     padding-bottom: env(safe-area-inset-bottom);
   }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.surface-card {
+  background-color: var(--surface);
+  border: 1px solid var(--hairline);
+}
+
+.raised-control {
+  background-color: var(--raised);
+  border: 1px solid var(--hairline);
+  box-shadow: var(--edge-light);
 }
 
 .safe-bottom-bar {

@@ -18,12 +18,12 @@ export default defineConfig({
       manifest: {
         name: 'Block12 AI Workout Planner',
         short_name: 'Block12',
-        description: 'Offline-first 12-week progressive resistance training planner',
+        description: 'Offline-first 4-week progressive resistance training planner',
         start_url: '/',
         scope: '/',
         display: 'standalone',
-        theme_color: '#09090b',
-        background_color: '#09090b',
+        theme_color: '#10100f',
+        background_color: '#10100f',
         icons: [
           {
             src: '/icons/icon-192.png',

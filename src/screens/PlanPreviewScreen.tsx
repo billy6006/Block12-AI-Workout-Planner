@@ -33,11 +33,11 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
   if (!pendingPreview) {
     return (
       <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-5 py-8 text-center">
-        <p className="text-sm text-zinc-300">No workout plan is waiting for preview.</p>
+        <p className="text-sm text-[#a8a59e]">No workout plan is waiting for preview.</p>
         <button
           type="button"
           onClick={() => navigate('/generate')}
-          className="mt-4 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950"
+          className="mt-4 h-11 rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24]"
         >
           Back to Generator
         </button>
@@ -46,6 +46,7 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
   }
 
   const { blueprint } = pendingPreview;
+  const finalWeek = blueprint.phases.at(-1)?.endWeek ?? 4;
 
   const handleReportFlag = async () => {
     if (onReportProPlan) {
@@ -62,12 +63,14 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
   return (
     <main className="mx-auto max-w-md space-y-6 px-5 py-8">
       <header className="space-y-1">
-        <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
+        <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">
           Plan Preview
         </span>
-        <h1 className="text-2xl font-bold text-white">{blueprint.programName}</h1>
-        <p className="text-xs text-zinc-400">
-          {blueprint.phases.length} training phases covering Weeks 1–12 · Not medical advice
+        <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+          {blueprint.programName}
+        </h1>
+        <p className="font-mono-tabular text-xs text-[#78756e]">
+          {blueprint.phases.length} training phases covering Weeks 1–{finalWeek} · Not medical advice
         </p>
       </header>
 
@@ -75,34 +78,31 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
         {blueprint.phases.map((phase, idx) => (
           <section
             key={idx}
-            className="space-y-3 rounded-2xl border border-zinc-800 bg-zinc-900 p-4"
+            className="surface-card overflow-hidden rounded-[14px]"
           >
-            <div className="flex items-baseline justify-between">
-              <h2 className="text-base font-semibold text-white">{phase.phaseName}</h2>
-              <span className="text-xs font-medium text-amber-400">
+            <div className="flex items-baseline justify-between border-b border-white/[0.06] px-4 py-3">
+              <h2 className="text-base font-semibold text-[#f0efe9]">{phase.phaseName}</h2>
+              <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">
                 Weeks {phase.startWeek}–{phase.endWeek}
               </span>
             </div>
 
-            <div className="space-y-3">
+            <div className="divide-y divide-white/[0.06]">
               {phase.sessions.map((session) => (
-                <div
-                  key={session.dayNumber}
-                  className="rounded-xl border border-zinc-800 bg-zinc-950/70 p-3"
-                >
-                  <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+                <div key={session.dayNumber} className="px-4 py-3">
+                  <p className="text-xs font-semibold text-[#a8a59e]">
                     Day {session.dayNumber} · {session.focusLabel}
                   </p>
                   <ul className="mt-2 space-y-2 text-sm">
                     {session.exercises.map((exercise, exIdx) => (
-                      <li key={exIdx} className="space-y-0.5">
-                        <div className="flex justify-between font-medium text-zinc-100">
+                      <li key={exIdx} className="space-y-1">
+                        <div className="flex justify-between gap-2 font-medium text-[#f0efe9]">
                           <span>{exercise.name}</span>
-                          <span className="text-zinc-400">
+                          <span className="font-mono-tabular shrink-0 text-xs text-[#a8a59e]">
                             {exercise.sets} x {exercise.repRange}
                           </span>
                         </div>
-                        <p className="text-xs text-zinc-400">
+                        <p className="text-xs text-[#78756e]">
                           {formatWorkoutDescriptionUnits(exercise.progressionNote, displayUnits)}
                         </p>
                       </li>
@@ -116,14 +116,14 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
       </div>
 
       {flaggedNotice && (
-        <p className="text-xs text-zinc-300">Plan discarded locally.</p>
+        <p className="text-xs text-[#a8a59e]">Plan discarded locally.</p>
       )}
 
       <div className="safe-bottom-bar space-y-3 pt-2">
         <button
           type="button"
           onClick={() => void activatePendingPreview()}
-          className="w-full rounded-xl bg-amber-500 px-5 py-3.5 text-base font-semibold text-zinc-950 transition hover:bg-amber-400"
+          className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
         >
           Activate Plan
         </button>
@@ -132,27 +132,27 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
           <button
             type="button"
             onClick={() => void discardPreview()}
-            className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm font-medium text-zinc-200 hover:bg-zinc-800"
+            className="raised-control h-11 rounded-[10px] px-4 text-sm font-medium text-[#f0efe9] hover:border-white/20"
           >
             Discard
           </button>
           <button
             type="button"
             onClick={() => void handleReportFlag()}
-            className="rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm font-medium text-zinc-300 hover:bg-zinc-800"
+            className="raised-control h-11 rounded-[10px] px-4 text-sm font-medium text-[#a8a59e] hover:text-[#f0efe9]"
           >
             Report / Flag Plan
           </button>
         </div>
 
         {userId && tierStatus === 'pro_active' && (
-          <div className="flex items-center justify-between gap-2 text-xs text-zinc-400">
+          <div className="flex items-center justify-between gap-2 text-xs text-[#a8a59e]">
             <label htmlFor="report-reason">Report reason:</label>
             <select
               id="report-reason"
               value={reportReason}
               onChange={(e) => setReportReason(e.target.value as PlanReportReason)}
-              className="rounded-lg border border-zinc-700 bg-zinc-900 px-2 py-1 text-xs text-zinc-200"
+              className="raised-control h-8 rounded-lg px-2 text-xs text-[#f0efe9]"
             >
               <option value="other">Other issue</option>
               <option value="unsafe_exercise">Unsafe exercise</option>

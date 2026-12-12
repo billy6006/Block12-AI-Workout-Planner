@@ -1,6 +1,8 @@
 import { z } from 'zod';
 import type { Intake } from './intake.ts';
 
+export const PROGRAM_WEEKS = 4;
+
 export const ExerciseTemplateSchema = z.object({
   name: z.string().trim().min(2).max(80),
   sets: z.number().int().min(1).max(8),
@@ -16,8 +18,8 @@ export const SessionTemplateSchema = z.object({
 });
 
 export const PhaseTemplateSchema = z.object({
-  startWeek: z.number().int().min(1).max(12),
-  endWeek: z.number().int().min(1).max(12),
+  startWeek: z.number().int().min(1).max(PROGRAM_WEEKS),
+  endWeek: z.number().int().min(1).max(PROGRAM_WEEKS),
   phaseName: z.string().trim().min(2).max(60),
   sessions: z.array(SessionTemplateSchema).min(3).max(6),
 });
@@ -90,7 +92,7 @@ export function normalizeBlueprintJsonSchema(): Record<string, unknown> {
   return transformSchemaNode(raw, defs) as Record<string, unknown>;
 }
 
-/** Validates 12-week phase contiguity, weekly session counts, and duration calibration bounds. */
+/** Validates 4-week phase contiguity, weekly session counts, and duration calibration bounds. */
 export function validateBlueprintInvariants(
   blueprint: Blueprint,
   intake: Intake
@@ -101,8 +103,8 @@ export function validateBlueprintInvariants(
   if (phases[0]?.startWeek !== 1) {
     reasons.push('Phase 1 must start on Week 1.');
   }
-  if (phases[phases.length - 1]?.endWeek !== 12) {
-    reasons.push('The final phase must end on Week 12.');
+  if (phases[phases.length - 1]?.endWeek !== PROGRAM_WEEKS) {
+    reasons.push(`The final phase must end on Week ${PROGRAM_WEEKS}.`);
   }
 
   for (let i = 0; i < phases.length; i++) {

@@ -42,7 +42,7 @@ export const PlanDocumentSchema = z.object({
   activatedAt: z.string().datetime(),
   programName: z.string(),
   intake: IntakeSchema,
-  weeks: z.array(PlanWeekSchema).length(12),
+  weeks: z.array(PlanWeekSchema).min(1).max(12),
 });
 
 export type PlanOrigin = z.infer<typeof PlanOriginSchema>;
@@ -52,7 +52,7 @@ export type PlanSession = z.infer<typeof PlanSessionSchema>;
 export type PlanWeek = z.infer<typeof PlanWeekSchema>;
 export type PlanDocument = z.infer<typeof PlanDocumentSchema>;
 
-/** Expands a validated 2-3 phase blueprint into a 12-week immutable plan document with UUIDs. */
+/** Expands a validated 2-3 phase blueprint into a 4-week immutable plan document with UUIDs. */
 export function stampBlueprintToPlanDocument(
   blueprint: Blueprint,
   intake: Intake,
@@ -102,15 +102,16 @@ export function stampBlueprintToPlanDocument(
 
 const MS_PER_WEEK = 7 * 86_400_000;
 
-/** Computes the clamped program week (1..12) from the activation timestamp. */
+/** Computes the clamped program week (1..totalWeeks) from the activation timestamp. */
 export function computeProgramWeek(
   activatedAtIso: string,
-  nowMs: number = Date.now()
+  nowMs: number = Date.now(),
+  totalWeeks: number = 12
 ): number {
   const activatedMs = Date.parse(activatedAtIso);
   if (!Number.isFinite(activatedMs)) {
     return 1;
   }
   const elapsedWeeks = Math.floor((nowMs - activatedMs) / MS_PER_WEEK) + 1;
-  return Math.min(12, Math.max(1, elapsedWeeks));
+  return Math.min(totalWeeks, Math.max(1, elapsedWeeks));
 }

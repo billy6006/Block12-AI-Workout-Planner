@@ -6,6 +6,7 @@ import {
 } from '@block12/plan-schema';
 import {
   computeProgramWeek,
+  PlanDocumentSchema,
   stampBlueprintToPlanDocument,
 } from '../planDocument.ts';
 import {
@@ -64,16 +65,16 @@ function makeBlueprint(): Blueprint {
     }));
 
   return {
-    programName: 'Dumbbell 12',
+    programName: 'Dumbbell 4',
     phases: [
-      { startWeek: 1, endWeek: 6, phaseName: 'Build', sessions: makeSessions() },
-      { startWeek: 7, endWeek: 12, phaseName: 'Peak', sessions: makeSessions() },
+      { startWeek: 1, endWeek: 2, phaseName: 'Build', sessions: makeSessions() },
+      { startWeek: 3, endWeek: 4, phaseName: 'Peak', sessions: makeSessions() },
     ],
   };
 }
 
 describe('planDocument, promptBuilder, and pasteExtractor', () => {
-  it('stamps 2 phases into 12 immutable weeks and computes program week', () => {
+  it('stamps 2 phases into 4 immutable weeks and computes program week', () => {
     const bp = makeBlueprint();
     const doc = stampBlueprintToPlanDocument(
       bp,
@@ -81,16 +82,26 @@ describe('planDocument, promptBuilder, and pasteExtractor', () => {
       'free_copy_paste',
       '2026-01-01T00:00:00.000Z'
     );
-    expect(doc.weeks).toHaveLength(12);
+    expect(doc.weeks).toHaveLength(4);
     expect(doc.weeks[0].weekNumber).toBe(1);
-    expect(doc.weeks[11].weekNumber).toBe(12);
+    expect(doc.weeks[3].weekNumber).toBe(4);
     expect(doc.syncVersion).toBe(0);
 
     const startMs = Date.parse('2026-01-01T00:00:00.000Z');
-    expect(computeProgramWeek(doc.activatedAt, startMs)).toBe(1);
-    expect(computeProgramWeek(doc.activatedAt, startMs + 22 * 86_400_000)).toBe(4);
+    expect(computeProgramWeek(doc.activatedAt, startMs, 4)).toBe(1);
+    expect(computeProgramWeek(doc.activatedAt, startMs + 22 * 86_400_000, 4)).toBe(4);
+    expect(computeProgramWeek(doc.activatedAt, startMs + 120 * 86_400_000, 4)).toBe(4);
     expect(computeProgramWeek(doc.activatedAt, startMs + 120 * 86_400_000)).toBe(12);
     expect(computeProgramWeek('invalid-date')).toBe(1);
+
+    const legacy12WeekDoc = {
+      ...doc,
+      weeks: Array.from({ length: 12 }, (_, idx) => ({
+        ...doc.weeks[idx % 4],
+        weekNumber: idx + 1,
+      })),
+    };
+    expect(PlanDocumentSchema.parse(legacy12WeekDoc).weeks).toHaveLength(12);
   });
 
   it('builds Free prompts with focusLabel schema and normalizes chatbot key aliases', () => {
@@ -193,13 +204,13 @@ describe('planDocument, promptBuilder, and pasteExtractor', () => {
     });
 
     const badInvariantBp = makeBlueprint();
-    badInvariantBp.phases[1].endWeek = 11;
+    badInvariantBp.phases[1].endWeek = 3;
     expect(
       extractBlueprintFromPaste(JSON.stringify(badInvariantBp), sampleIntake)
     ).toMatchObject({ ok: false, errorCode: 'invariant_invalid' });
 
-    const fixPrompt = buildFixPrompt(badSchema, ['Phase endWeek must be 12']);
-    expect(fixPrompt).toContain('Phase endWeek must be 12');
+    const fixPrompt = buildFixPrompt(badSchema, ['Phase endWeek must be 4']);
+    expect(fixPrompt).toContain('Phase endWeek must be 4');
 
     const badFile = new File(['{}'], 'plan.pdf', { type: 'application/pdf' });
     expect(await readValidatedPlanFile(badFile)).toMatchObject({
@@ -232,7 +243,7 @@ describe('planDocument, promptBuilder, and pasteExtractor', () => {
 
     // No completed workouts yet, startDate in past -> shifts nextUp to today
     const initial = buildWorkoutSchedule(doc, [], '2026-12-01', '2026-12-09');
-    expect(initial.total).toBe(36);
+    expect(initial.total).toBe(12);
     expect(initial.completedCount).toBe(0);
     expect(initial.hasAnyCompleted).toBe(false);
     expect(initial.nextUp?.date).toBe('2026-12-09');

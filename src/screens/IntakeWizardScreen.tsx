@@ -154,12 +154,12 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-between px-5 py-8">
       <div className="space-y-6">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             {activePlan && (
               <button
                 type="button"
                 onClick={() => navigate('/plan')}
-                className="rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-semibold text-zinc-200 hover:bg-zinc-800"
+                className="raised-control h-8 rounded-lg px-3 text-xs font-medium text-[#f0efe9] transition-colors duration-150 hover:border-white/20"
               >
                 Back to Current Plan
               </button>
@@ -167,27 +167,29 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
             <button
               type="button"
               onClick={handleBack}
-              className="text-sm font-medium text-zinc-400 hover:text-white"
+              className="h-8 px-2 text-[13px] font-medium text-[#a8a59e] hover:text-[#f0efe9]"
             >
               Back
             </button>
           </div>
-          <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
+          <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">
             Step {step} of {TOTAL_STEPS}
           </span>
         </div>
 
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-zinc-800">
+        <div className="h-1 w-full overflow-hidden rounded-full bg-[#21201d]">
           <div
-            className="h-full bg-amber-500 transition-all"
+            className="h-full bg-[#f59e0b] transition-[width] duration-200"
             style={{ width: `${(step / TOTAL_STEPS) * 100}%` }}
           />
         </div>
 
         {step === 1 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">Biological sex</h1>
-            <p className="text-sm text-zinc-300">
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+              Biological sex
+            </h1>
+            <p className="text-sm text-[#a8a59e]">
               Used only to calibrate starting training volume and recovery expectations.
             </p>
             <div className="grid grid-cols-2 gap-3">
@@ -196,10 +198,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                   key={sex}
                   type="button"
                   onClick={() => updateDraft({ biologicalSex: sex })}
-                  className={`rounded-xl border p-4 text-left font-medium capitalize ${
+                  className={`rounded-[12px] border p-4 text-left font-medium capitalize transition-colors duration-150 ${
                     draft.biologicalSex === sex
-                      ? 'border-amber-500 bg-amber-500/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                      ? 'border-[#f59e0b]/60 bg-[#f59e0b]/[0.14] text-[#f0efe9]'
+                      : 'border-white/[0.08] bg-[#171614] text-[#a8a59e] hover:text-[#f0efe9]'
                   }`}
                 >
                   {sex}
@@ -212,17 +214,19 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
         {step === 2 && (
           <section className="space-y-4">
             <div className="flex items-center justify-between">
-              <h1 className="text-2xl font-bold text-white">Height &amp; weight</h1>
-              <div className="inline-flex rounded-lg border border-zinc-800 bg-zinc-900 p-0.5 text-xs">
+              <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+                Height &amp; weight
+              </h1>
+              <div className="inline-flex rounded-[10px] border border-white/[0.08] bg-[#171614] p-1 text-xs">
                 {(['imperial', 'metric'] as DisplayUnits[]).map((unit) => (
                   <button
                     key={unit}
                     type="button"
                     onClick={() => toggleUnits(unit)}
-                    className={`rounded-md px-2.5 py-1 capitalize ${
+                    className={`rounded-[7px] px-3 py-1 capitalize transition-colors duration-150 ${
                       draft.displayUnits === unit
-                        ? 'bg-amber-500 font-semibold text-zinc-950'
-                        : 'text-zinc-400'
+                        ? 'raised-control font-medium text-[#f0efe9]'
+                        : 'text-[#a8a59e] hover:text-[#f0efe9]'
                     }`}
                   >
                     {unit}
@@ -235,7 +239,7 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
               <div className="space-y-4">
                 <div className="grid grid-cols-2 gap-3">
                   <label className="block space-y-1">
-                    <span className="text-xs text-zinc-400">Height (ft)</span>
+                    <span className="text-xs text-[#a8a59e]">Height (ft)</span>
                     <input
                       aria-label="Height feet"
                       type="number"
@@ -249,11 +253,11 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                           heightCm: feetInchesToCm(feet, imperialHeight.inches),
                         });
                       }}
-                      className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-white"
+                      className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                     />
                   </label>
                   <label className="block space-y-1">
-                    <span className="text-xs text-zinc-400">Height (in)</span>
+                    <span className="text-xs text-[#a8a59e]">Height (in)</span>
                     <input
                       aria-label="Height inches"
                       type="number"
@@ -267,12 +271,12 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                           heightCm: feetInchesToCm(imperialHeight.feet, inches),
                         });
                       }}
-                      className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-white"
+                      className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                     />
                   </label>
                 </div>
                 <label className="block space-y-1">
-                  <span className="text-xs text-zinc-400">Weight (lbs)</span>
+                  <span className="text-xs text-[#a8a59e]">Weight (lbs)</span>
                   <input
                     aria-label="Weight lbs"
                     type="number"
@@ -284,14 +288,14 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                       setImperialWeight(lbs);
                       updateDraft({ weightKg: lbsToKg(lbs) });
                     }}
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-white"
+                    className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                   />
                 </label>
               </div>
             ) : (
               <div className="space-y-4">
                 <label className="block space-y-1">
-                  <span className="text-xs text-zinc-400">Height (cm)</span>
+                  <span className="text-xs text-[#a8a59e]">Height (cm)</span>
                   <input
                     aria-label="Height cm"
                     type="number"
@@ -301,11 +305,11 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                     onChange={(e) =>
                       updateDraft({ heightCm: Number(e.target.value) || 100 })
                     }
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-white"
+                    className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                   />
                 </label>
                 <label className="block space-y-1">
-                  <span className="text-xs text-zinc-400">Weight (kg)</span>
+                  <span className="text-xs text-[#a8a59e]">Weight (kg)</span>
                   <input
                     aria-label="Weight kg"
                     type="number"
@@ -316,7 +320,7 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                     onChange={(e) =>
                       updateDraft({ weightKg: Number(e.target.value) || 30 })
                     }
-                    className="w-full rounded-xl border border-zinc-800 bg-zinc-900 px-3 py-2.5 text-white"
+                    className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                   />
                 </label>
               </div>
@@ -326,8 +330,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
 
         {step === 3 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">Primary goal</h1>
-            <div className="space-y-2.5">
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+              Primary goal
+            </h1>
+            <div className="space-y-2">
               {(
                 [
                   { value: 'weight_loss', label: 'Weight Loss & Conditioning' },
@@ -339,10 +345,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                   key={item.value}
                   type="button"
                   onClick={() => updateDraft({ primaryGoal: item.value })}
-                  className={`w-full rounded-xl border p-4 text-left font-medium ${
+                  className={`w-full rounded-[12px] border p-4 text-left font-medium transition-colors duration-150 ${
                     draft.primaryGoal === item.value
-                      ? 'border-amber-500 bg-amber-500/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                      ? 'border-[#f59e0b]/60 bg-[#f59e0b]/[0.14] text-[#f0efe9]'
+                      : 'border-white/[0.08] bg-[#171614] text-[#a8a59e] hover:text-[#f0efe9]'
                   }`}
                 >
                   {item.label}
@@ -354,8 +360,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
 
         {step === 4 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">Experience level</h1>
-            <div className="space-y-2.5">
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+              Experience level
+            </h1>
+            <div className="space-y-2">
               {(
                 [
                   { value: 'beginner', label: 'Beginner (Under 1 year)' },
@@ -367,10 +375,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                   key={item.value}
                   type="button"
                   onClick={() => updateDraft({ experienceLevel: item.value })}
-                  className={`w-full rounded-xl border p-4 text-left font-medium ${
+                  className={`w-full rounded-[12px] border p-4 text-left font-medium transition-colors duration-150 ${
                     draft.experienceLevel === item.value
-                      ? 'border-amber-500 bg-amber-500/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                      ? 'border-[#f59e0b]/60 bg-[#f59e0b]/[0.14] text-[#f0efe9]'
+                      : 'border-white/[0.08] bg-[#171614] text-[#a8a59e] hover:text-[#f0efe9]'
                   }`}
                 >
                   {item.label}
@@ -382,21 +390,23 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
 
         {step === 5 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">Preferred lifting style</h1>
-            <div className="space-y-2.5">
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+              Preferred lifting style
+            </h1>
+            <div className="space-y-2">
               {LIFTING_STYLE_OPTIONS.map((item) => (
                 <button
                   key={item.value}
                   type="button"
                   onClick={() => updateDraft({ liftingStyle: item.value })}
-                  className={`w-full rounded-xl border p-3.5 text-left ${
+                  className={`w-full rounded-[12px] border p-4 text-left transition-colors duration-150 ${
                     draft.liftingStyle === item.value
-                      ? 'border-amber-500 bg-amber-500/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                      ? 'border-[#f59e0b]/60 bg-[#f59e0b]/[0.14] text-[#f0efe9]'
+                      : 'border-white/[0.08] bg-[#171614] text-[#a8a59e] hover:text-[#f0efe9]'
                   }`}
                 >
                   <div className="font-medium">{item.label}</div>
-                  <div className="mt-0.5 text-xs text-zinc-400">{item.desc}</div>
+                  <div className="mt-1 text-xs text-[#78756e]">{item.desc}</div>
                 </button>
               ))}
             </div>
@@ -405,17 +415,19 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
 
         {step === 6 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">Training days per week</h1>
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+              Training days per week
+            </h1>
             <div className="grid grid-cols-2 gap-3">
               {[3, 4, 5, 6].map((days) => (
                 <button
                   key={days}
                   type="button"
                   onClick={() => updateDraft({ trainingDaysPerWeek: days })}
-                  className={`rounded-xl border p-4 text-center text-lg font-semibold ${
+                  className={`font-mono-tabular rounded-[12px] border p-4 text-center text-lg font-medium transition-colors duration-150 ${
                     draft.trainingDaysPerWeek === days
-                      ? 'border-amber-500 bg-amber-500/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                      ? 'border-[#f59e0b]/60 bg-[#f59e0b]/[0.14] text-[#f0efe9]'
+                      : 'border-white/[0.08] bg-[#171614] text-[#a8a59e] hover:text-[#f0efe9]'
                   }`}
                 >
                   {days} days
@@ -427,17 +439,19 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
 
         {step === 7 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">Session length</h1>
-            <div className="grid grid-cols-3 gap-2.5">
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+              Session length
+            </h1>
+            <div className="grid grid-cols-3 gap-3">
               {SESSION_LENGTH_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
                   onClick={() => updateDraft({ sessionLengthMinutes: opt.value })}
-                  className={`rounded-xl border p-4 text-center text-base font-semibold ${
+                  className={`font-mono-tabular rounded-[12px] border p-4 text-center text-base font-medium transition-colors duration-150 ${
                     draft.sessionLengthMinutes === opt.value
-                      ? 'border-amber-500 bg-amber-500/15 text-white'
-                      : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                      ? 'border-[#f59e0b]/60 bg-[#f59e0b]/[0.14] text-[#f0efe9]'
+                      : 'border-white/[0.08] bg-[#171614] text-[#a8a59e] hover:text-[#f0efe9]'
                   }`}
                 >
                   {opt.label}
@@ -449,8 +463,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
 
         {step === 8 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">Available equipment</h1>
-            <p className="text-sm text-zinc-400">
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+              Available equipment
+            </h1>
+            <p className="text-sm text-[#a8a59e]">
               Choose Full Gym for all Crunch-style commercial equipment, pick individual items, or select Bodyweight Only.
             </p>
             <div className="grid grid-cols-1 gap-2">
@@ -461,10 +477,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                     key={preset}
                     type="button"
                     onClick={() => toggleEquipment(preset)}
-                    className={`rounded-xl border px-4 py-3 text-left text-sm font-medium ${
+                    className={`rounded-[12px] border px-4 py-3 text-left text-sm font-medium transition-colors duration-150 ${
                       selected
-                        ? 'border-amber-500 bg-amber-500/15 text-white'
-                        : 'border-zinc-800 bg-zinc-900 text-zinc-300'
+                        ? 'border-[#f59e0b]/60 bg-[#f59e0b]/[0.14] text-[#f0efe9]'
+                        : 'border-white/[0.08] bg-[#171614] text-[#a8a59e] hover:text-[#f0efe9]'
                     }`}
                   >
                     {EQUIPMENT_LABELS[preset]}
@@ -477,7 +493,7 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
 
         {step === 9 && (
           <section className="space-y-4">
-            <h1 className="text-2xl font-bold text-white">
+            <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
               Injuries or limitations (optional)
             </h1>
             <textarea
@@ -487,11 +503,11 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
               placeholder="e.g., mild left shoulder soreness on overhead presses"
               value={draft.injuries ?? ''}
               onChange={(e) => updateDraft({ injuries: e.target.value })}
-              className="w-full rounded-xl border border-zinc-800 bg-zinc-900 p-3 text-sm text-white placeholder:text-zinc-500"
+              className="w-full rounded-[10px] border border-white/[0.08] bg-[#121110] p-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
-            <div className="flex justify-between text-xs text-zinc-400">
+            <div className="flex justify-between text-xs text-[#78756e]">
               <span>Not medical advice</span>
-              <span>
+              <span className="font-mono-tabular">
                 {(draft.injuries ?? '').length}/{MAX_INJURIES_CHARS}
               </span>
             </div>
@@ -499,7 +515,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
         )}
 
         {error && (
-          <p role="alert" className="rounded-lg border border-rose-500/40 bg-rose-950/50 p-3 text-sm text-rose-200">
+          <p
+            role="alert"
+            className="rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-sm text-[#fb7185]"
+          >
             {error}
           </p>
         )}
@@ -509,7 +528,7 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
         <button
           type="button"
           onClick={() => void handleNext()}
-          className="w-full rounded-xl bg-amber-500 px-5 py-3.5 text-base font-semibold text-zinc-950 transition hover:bg-amber-400"
+          className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
         >
           {step < TOTAL_STEPS ? 'Continue' : 'Finish Setup'}
         </button>

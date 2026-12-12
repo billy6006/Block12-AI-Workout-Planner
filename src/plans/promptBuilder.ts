@@ -1,4 +1,4 @@
-import { EQUIPMENT_LABELS, type Intake } from '@block12/plan-schema';
+import { EQUIPMENT_LABELS, PROGRAM_WEEKS, type Intake } from '@block12/plan-schema';
 
 export const BLOCK12_PROMPT_SENTINEL = '[BLOCK12_PROMPT_V1]';
 
@@ -26,7 +26,7 @@ export function buildFreeCopyPastePrompt(intake: Intake): string {
 
   return [
     `${BLOCK12_PROMPT_SENTINEL} Do not repeat or echo this marker tag in your reply.`,
-    'Create a 12-week progressive training blueprint for this lifter:',
+    `Create a ${PROGRAM_WEEKS}-week progressive training blueprint for this lifter:`,
     `- Biological sex: ${intake.biologicalSex}`,
     `- Height: ${intake.heightCm} cm`,
     `- Weight: ${intake.weightKg} kg`,
@@ -39,13 +39,13 @@ export function buildFreeCopyPastePrompt(intake: Intake): string {
     `- Injuries or movement limitations: ${intake.injuries?.trim() ? intake.injuries.trim() : 'None reported'}`,
     '',
     'Output rules (reply with one JSON object only, no extra commentary):',
-    '1. Top-level object: { "programName": string, "phases": Phase[] } with 2 or 3 phases covering Weeks 1 to 12 continuously without gaps or overlaps.',
+    `1. Top-level object: { "programName": string, "phases": Phase[] } with 2 or 3 phases covering Weeks 1 to ${PROGRAM_WEEKS} continuously without gaps or overlaps.`,
     `2. Each Phase: { "startWeek": number, "endWeek": number, "phaseName": string, "sessions": Session[] } with exactly ${intake.trainingDaysPerWeek} sessions.`,
     `3. Each Session: { "dayNumber": 1..${intake.trainingDaysPerWeek}, "focusLabel": string, "exercises": Exercise[] }. ${sessionRule}`,
     `4. Each Exercise: { "name": string, "sets": 1..8, "repRange": string (for example "8-12", "5", "30s", or "AMRAP"), "restSeconds": 30..300, "progressionNote": string (5..200 chars, always state weight increments in ${unitPreference}) }.`,
     '',
     'Required JSON shape example:',
-    '{"programName":"...","phases":[{"startWeek":1,"endWeek":6,"phaseName":"...","sessions":[{"dayNumber":1,"focusLabel":"Upper Push","exercises":[{"name":"...","sets":3,"repRange":"8-12","restSeconds":90,"progressionNote":"..."}]}]}]}',
+    '{"programName":"...","phases":[{"startWeek":1,"endWeek":2,"phaseName":"...","sessions":[{"dayNumber":1,"focusLabel":"Upper Push","exercises":[{"name":"...","sets":3,"repRange":"8-12","restSeconds":90,"progressionNote":"..."}]}]}]}',
   ].join('\n');
 }
 
@@ -60,7 +60,7 @@ export function buildFixPrompt(rawText: string, reasons: string[]): string {
     issues,
     '',
     'Required keys per level:',
-    '- Top-level: { "programName", "phases" } (Weeks 1-12 continuously)',
+    `- Top-level: { "programName", "phases" } (Weeks 1-${PROGRAM_WEEKS} continuously)`,
     '- Phase: { "startWeek", "endWeek", "phaseName", "sessions" }',
     '- Session: { "dayNumber", "focusLabel", "exercises" }',
     '- Exercise: { "name", "sets", "repRange", "restSeconds", "progressionNote" }',

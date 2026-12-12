@@ -119,11 +119,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
     return (
       <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center space-y-5 px-5 py-8">
         <div className="space-y-2">
-          <span className="text-xs font-semibold uppercase tracking-wider text-amber-400">
+          <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">
             Choose Your Workspace
           </span>
-          <h1 className="text-2xl font-bold text-white">Cloud &amp; device plans found</h1>
-          <p className="text-sm text-zinc-300">
+          <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+            Cloud &amp; device plans found
+          </h1>
+          <p className="text-sm text-[#a8a59e]">
             This account already has an active cloud plan, and this device also has local plans. Choose which active plan to use:
           </p>
         </div>
@@ -136,10 +138,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               setLoading(true);
               void resolveMerge('keep_cloud').finally(() => setLoading(false));
             }}
-            className="w-full rounded-xl bg-amber-500 px-4 py-3.5 text-left text-sm font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-60"
+            className="w-full rounded-[10px] bg-[#f59e0b] px-4 py-3 text-left text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24] disabled:opacity-60"
           >
-            <p>Keep Cloud Plan (Week {mergeState.cloudWeekNumber} of 12)</p>
-            <p className="text-xs font-normal text-zinc-900">
+            <p>Keep Cloud Plan (Week {mergeState.cloudWeekNumber})</p>
+            <p className="text-xs font-normal text-[#10100f]/80">
               Your local plan will still be saved in Archived Plans.
             </p>
           </button>
@@ -151,10 +153,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               setLoading(true);
               void resolveMerge('keep_local').finally(() => setLoading(false));
             }}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-900 px-4 py-3.5 text-left text-sm font-semibold text-white hover:bg-zinc-800 disabled:opacity-60"
+            className="raised-control w-full rounded-[10px] px-4 py-3 text-left text-sm font-semibold text-[#f0efe9] hover:border-white/20 disabled:opacity-60"
           >
             <p>Keep Local Plan on This Device</p>
-            <p className="text-xs font-normal text-zinc-400">
+            <p className="text-xs font-normal text-[#a8a59e]">
               Activates this device&apos;s plan and archives your older cloud plan.
             </p>
           </button>
@@ -205,28 +207,30 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
           <button
             type="button"
             onClick={() => navigate('/settings')}
-            className="text-sm font-medium text-zinc-400 hover:text-white"
+            className="text-sm font-medium text-[#a8a59e] hover:text-[#f0efe9]"
           >
             Back to Settings
           </button>
-          <span className="text-xs font-semibold text-rose-300">Account Deletion</span>
+          <span className="font-mono-tabular text-xs font-medium text-[#fb7185]">Account Deletion</span>
         </div>
 
         <header className="space-y-2">
-          <h1 className="text-2xl font-bold text-white">Delete Account Permanently</h1>
-          <p className="text-sm text-zinc-300">
+          <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
+            Delete Account Permanently
+          </h1>
+          <p className="text-sm text-[#a8a59e]">
             This immediately cancels any active Pro subscription in Stripe, ends Pro Cloud Backup &amp; One-Tap AI access, and permanently deletes your cloud profile and synced workout plans.
           </p>
         </header>
 
         {errorMsg && (
-          <div role="alert" className="space-y-2 rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200">
+          <div role="alert" className="space-y-2 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-xs text-[#fb7185]">
             <p>{errorMsg}</p>
             {errorMsg.toLowerCase().includes('stripe') && (
               <button
                 type="button"
                 onClick={() => void openCustomerPortal()}
-                className="font-semibold text-amber-300 underline"
+                className="font-semibold text-[#fbbf24] underline"
               >
                 Open Manage Subscription (Stripe Portal)
               </button>
@@ -235,14 +239,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
         )}
 
         {infoMsg && (
-          <p className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-3 text-xs text-emerald-200">
+          <p className="rounded-[10px] border border-[#34d399]/35 bg-[#10b981]/[0.14] p-3 text-xs text-[#34d399]">
             {infoMsg}
           </p>
         )}
 
         {!reauthDone ? (
-          <div className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-4">
-            <p className="text-xs font-medium text-amber-300">
+          <div className="surface-card space-y-4 rounded-[14px] p-4">
+            <p className="text-xs font-medium text-[#fbbf24]">
               Step 1: Confirm your password before deleting your account.
             </p>
             <form onSubmit={(e) => void handleReauth(e)} className="space-y-3">
@@ -253,7 +257,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 placeholder="Email address"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
+                className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
               />
               <input
                 type="password"
@@ -262,26 +266,26 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 placeholder="Password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
+                className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
               />
               {SITE_KEY && <div ref={turnstileRef} />}
               <button
                 type="submit"
                 disabled={loading || !captchaToken}
-                className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 disabled:opacity-60"
+                className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24] disabled:opacity-60"
               >
                 {loading ? 'Verifying...' : 'Verify Password'}
               </button>
             </form>
           </div>
         ) : (
-          <div className="space-y-4 rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4">
-            <label className="flex items-start gap-2.5 text-xs text-rose-100">
+          <div className="space-y-4 rounded-[14px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-4">
+            <label className="flex items-start gap-2 text-xs text-[#f0efe9]">
               <input
                 type="checkbox"
                 checked={confirmDeleteAck}
                 onChange={(e) => setConfirmDeleteAck(e.target.checked)}
-                className="mt-0.5"
+                className="mt-1"
               />
               <span>
                 I understand my account, cloud workout plans, and Pro access ({tierStatus}) will be permanently terminated.
@@ -291,7 +295,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               type="button"
               disabled={!confirmDeleteAck || loading}
               onClick={() => void handlePermanentDelete()}
-              className="w-full rounded-xl bg-rose-600 px-4 py-3 text-sm font-semibold text-white hover:bg-rose-500 disabled:opacity-50"
+              className="h-11 w-full rounded-[10px] bg-[#fb7185] px-4 text-sm font-semibold text-[#10100f] disabled:opacity-50"
             >
               {loading ? 'Deleting Account...' : 'Delete My Account Permanently'}
             </button>
@@ -388,35 +392,35 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
         <button
           type="button"
           onClick={() => navigate('/')}
-          className="text-sm font-medium text-zinc-400 hover:text-white"
+          className="text-sm font-medium text-[#a8a59e] hover:text-[#f0efe9]"
         >
           Back
         </button>
-        <span className="text-xs font-medium text-amber-400">Block12 Account</span>
+        <span className="font-mono-tabular text-xs font-medium text-[#fbbf24]">Block12 Account</span>
       </div>
 
       {errorMsg && (
-        <p role="alert" className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200">
+        <p role="alert" className="rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-xs text-[#fb7185]">
           {errorMsg}
         </p>
       )}
       {infoMsg && (
-        <p className="rounded-xl border border-emerald-500/40 bg-emerald-950/40 p-3 text-xs text-emerald-200">
+        <p className="rounded-[10px] border border-[#34d399]/35 bg-[#10b981]/[0.14] p-3 text-xs text-[#34d399]">
           {infoMsg}
         </p>
       )}
 
       {(view === 'sign_in' || view === 'sign_up') && (
-        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-          <div className="grid grid-cols-2 gap-2 rounded-xl bg-zinc-950 p-1 text-xs">
+        <section className="surface-card space-y-4 rounded-[14px] p-5">
+          <div className="grid grid-cols-2 gap-1 rounded-[10px] border border-white/[0.08] bg-[#121110] p-1 text-xs">
             <button
               type="button"
               onClick={() => {
                 setView('sign_in');
                 setErrorMsg(null);
               }}
-              className={`rounded-lg py-2 font-semibold ${
-                view === 'sign_in' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300'
+              className={`rounded-[7px] py-2 font-medium transition-colors duration-150 ${
+                view === 'sign_in' ? 'raised-control text-[#f0efe9]' : 'text-[#a8a59e]'
               }`}
             >
               Sign In
@@ -427,8 +431,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 setView('sign_up');
                 setErrorMsg(null);
               }}
-              className={`rounded-lg py-2 font-semibold ${
-                view === 'sign_up' ? 'bg-amber-500 text-zinc-950' : 'text-zinc-300'
+              className={`rounded-[7px] py-2 font-medium transition-colors duration-150 ${
+                view === 'sign_up' ? 'raised-control text-[#f0efe9]' : 'text-[#a8a59e]'
               }`}
             >
               Create Account
@@ -446,7 +450,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               placeholder="Email address"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
+              className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
             <input
               type="password"
@@ -456,13 +460,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               placeholder="Password (min 8 chars)"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
+              className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
             {SITE_KEY && <div ref={turnstileRef} />}
             <button
               type="submit"
               disabled={loading || !captchaToken}
-              className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400 disabled:opacity-60"
+              className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24] disabled:opacity-60"
             >
               {loading
                 ? 'Please wait...'
@@ -479,7 +483,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 setView('forgot_password');
                 setErrorMsg(null);
               }}
-              className="w-full text-center text-xs font-medium text-zinc-400 hover:text-amber-300"
+              className="w-full text-center text-xs font-medium text-[#a8a59e] hover:text-[#fbbf24]"
             >
               Forgot password?
             </button>
@@ -488,10 +492,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
       )}
 
       {view === 'check_email' && (
-        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-          <h1 className="text-xl font-bold text-white">Confirm your email</h1>
-          <p className="text-xs leading-relaxed text-zinc-300">
-            We sent a confirmation link to <strong className="text-white">{email}</strong>. Click the link in your inbox (or spam folder), then tap Sign In below.
+        <section className="surface-card space-y-4 rounded-[14px] p-5">
+          <h1 className="text-xl font-medium text-[#f0efe9]">Confirm your email</h1>
+          <p className="text-xs leading-relaxed text-[#a8a59e]">
+            We sent a confirmation link to <strong className="text-[#f0efe9]">{email}</strong>. Click the link in your inbox (or spam folder), then tap Sign In below.
           </p>
 
           <button
@@ -501,7 +505,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               setErrorMsg(null);
               setInfoMsg(null);
             }}
-            className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 hover:bg-amber-400"
+            className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24]"
           >
             I Confirmed — Go to Sign In
           </button>
@@ -512,7 +516,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               type="button"
               onClick={() => void handleResendConfirmation()}
               disabled={loading || !captchaToken}
-              className="font-medium text-amber-400 hover:underline disabled:opacity-50"
+              className="font-medium text-[#fbbf24] hover:underline disabled:opacity-50"
             >
               Resend email
             </button>
@@ -522,7 +526,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
                 setView('sign_up');
                 setInfoMsg(null);
               }}
-              className="text-zinc-400 hover:text-white"
+              className="text-[#a8a59e] hover:text-[#f0efe9]"
             >
               Wrong email? Edit &amp; resend
             </button>
@@ -531,8 +535,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
       )}
 
       {view === 'forgot_password' && (
-        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-          <h1 className="text-xl font-bold text-white">Reset password</h1>
+        <section className="surface-card space-y-4 rounded-[14px] p-5">
+          <h1 className="text-xl font-medium text-[#f0efe9]">Reset password</h1>
           <form onSubmit={(e) => void handleForgotSend(e)} className="space-y-3">
             <input
               type="email"
@@ -541,13 +545,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               placeholder="Email address"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
+              className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
             {SITE_KEY && <div ref={turnstileRef} />}
             <button
               type="submit"
               disabled={loading || !captchaToken}
-              className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 disabled:opacity-60"
+              className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24] disabled:opacity-60"
             >
               Send Password Reset Link
             </button>
@@ -558,7 +562,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               setView('sign_in');
               setErrorMsg(null);
             }}
-            className="w-full text-center text-xs text-zinc-400 hover:text-white"
+            className="w-full text-center text-xs text-[#a8a59e] hover:text-[#f0efe9]"
           >
             Back to Sign In
           </button>
@@ -566,8 +570,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
       )}
 
       {view === 'set_new_password' && (
-        <section className="space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-          <h1 className="text-xl font-bold text-white">Set a new password</h1>
+        <section className="surface-card space-y-4 rounded-[14px] p-5">
+          <h1 className="text-xl font-medium text-[#f0efe9]">Set a new password</h1>
           <form onSubmit={(e) => void handleUpdatePassword(e)} className="space-y-3">
             <input
               type="password"
@@ -577,12 +581,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ mode = 'auth' }) => {
               placeholder="New password (min 8 chars)"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-3 py-2.5 text-sm text-white"
+              className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
             <button
               type="submit"
               disabled={loading}
-              className="w-full rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-zinc-950 disabled:opacity-60"
+              className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24] disabled:opacity-60"
             >
               {loading ? 'Updating...' : 'Save New Password'}
             </button>
@@ -618,30 +622,30 @@ export const SignOutGuardModal: React.FC<SignOutGuardModalProps> = ({
       aria-label="Unsynced changes before sign out"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4"
     >
-      <div className="w-full max-w-sm space-y-4 rounded-2xl border border-zinc-800 bg-zinc-900 p-5">
-        <h2 className="text-base font-bold text-white">Pending cloud backup</h2>
-        <p className="text-xs text-zinc-300">
+      <div className="surface-card w-full max-w-sm space-y-4 rounded-[14px] p-5">
+        <h2 className="text-base font-semibold text-[#f0efe9]">Pending cloud backup</h2>
+        <p className="text-xs text-[#a8a59e]">
           You have {pendingCount} unsynced change(s) waiting to back up. Signing out deletes local cached plans from this device.
         </p>
         <div className="space-y-2">
           <button
             type="button"
             onClick={() => void onSyncAndSignOut()}
-            className="w-full rounded-xl bg-amber-500 px-4 py-2.5 text-sm font-semibold text-zinc-950"
+            className="h-10 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24]"
           >
             Sync now &amp; sign out
           </button>
           <button
             type="button"
             onClick={() => void onForceSignOut()}
-            className="w-full rounded-xl border border-rose-500/40 bg-rose-950/30 px-4 py-2.5 text-sm font-medium text-rose-200"
+            className="h-10 w-full rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] px-4 text-sm font-medium text-[#fb7185]"
           >
             Sign out anyway
           </button>
           <button
             type="button"
             onClick={onClose}
-            className="w-full rounded-xl border border-zinc-700 bg-zinc-950 px-4 py-2.5 text-sm text-zinc-300"
+            className="raised-control h-10 w-full rounded-[10px] px-4 text-sm text-[#a8a59e]"
           >
             Cancel
           </button>

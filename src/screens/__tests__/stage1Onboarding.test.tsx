@@ -41,10 +41,10 @@ function validReplyJson(): string {
   }));
 
   return JSON.stringify({
-    programName: 'JSDOM Hypertrophy 12',
+    programName: 'JSDOM Hypertrophy 4',
     phases: [
-      { startWeek: 1, endWeek: 6, phaseName: 'Volume', sessions },
-      { startWeek: 7, endWeek: 12, phaseName: 'Strength', sessions },
+      { startWeek: 1, endWeek: 2, phaseName: 'Volume', sessions },
+      { startWeek: 3, endWeek: 4, phaseName: 'Strength', sessions },
     ],
   });
 }
@@ -59,7 +59,7 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     );
 
     const startBtn = await screen.findByRole('button', {
-      name: /Start Free 12-Week Setup/i,
+      name: /Start Free 4-Week Setup/i,
     });
     expect(screen.queryByRole('button', { name: /Sign in/i })).toBeNull();
     await user.click(startBtn);
@@ -81,7 +81,7 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     await user.paste(validReplyJson());
     await user.click(screen.getByRole('button', { name: 'Import Text' }));
 
-    expect(await screen.findByText('JSDOM Hypertrophy 12')).toBeInTheDocument();
+    expect(await screen.findByText('JSDOM Hypertrophy 4')).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: 'Activate Plan' }));
 
     expect(await screen.findByLabelText('Program week')).toHaveValue('1');
@@ -131,7 +131,7 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
 
     await waitFor(() => {
       expect(
-        screen.getByRole('button', { name: /Start Free 12-Week Setup/i })
+        screen.getByRole('button', { name: /Start Free 4-Week Setup/i })
       ).toBeInTheDocument();
     });
   });

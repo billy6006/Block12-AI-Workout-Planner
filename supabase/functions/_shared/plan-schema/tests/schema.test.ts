@@ -51,9 +51,9 @@ function makeValidBlueprint(days: number = 3, sessionMins: 30 | 60 = 30): Bluepr
   return {
     programName: 'Block12 Base Program',
     phases: [
-      { startWeek: 1, endWeek: 4, phaseName: 'Accumulation', sessions: makeSessions() },
-      { startWeek: 5, endWeek: 8, phaseName: 'Intensification', sessions: makeSessions() },
-      { startWeek: 9, endWeek: 12, phaseName: 'Peak', sessions: makeSessions() },
+      { startWeek: 1, endWeek: 1, phaseName: 'Accumulation', sessions: makeSessions() },
+      { startWeek: 2, endWeek: 2, phaseName: 'Intensification', sessions: makeSessions() },
+      { startWeek: 3, endWeek: 4, phaseName: 'Peak', sessions: makeSessions() },
     ],
   };
 }
@@ -123,7 +123,7 @@ describe('shared plan schema', () => {
     expect(normalized.required).toEqual(['programName', 'phases']);
   });
 
-  it('validates Week 1-12 contiguity, session counts, and 30 vs 60 min calibration', () => {
+  it('validates Week 1-4 contiguity, session counts, and 30 vs 60 min calibration', () => {
     const bp30 = makeValidBlueprint(3, 30);
     expect(validateBlueprintInvariants(bp30, makeValidIntake())).toEqual({ ok: true });
 
@@ -135,7 +135,7 @@ describe('shared plan schema', () => {
       )
     ).toEqual({ ok: true });
 
-    bp30.phases[1].startWeek = 6;
+    bp30.phases[1].startWeek = 3;
     const gapRes = validateBlueprintInvariants(bp30, makeValidIntake());
     expect(gapRes.ok).toBe(false);
 

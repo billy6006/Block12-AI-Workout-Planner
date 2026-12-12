@@ -2,6 +2,7 @@ import { createClient, type SupabaseClient, type User } from '@supabase/supabase
 import Stripe from 'stripe';
 import {
   EQUIPMENT_LABELS,
+  PROGRAM_WEEKS,
   type Intake,
 } from './plan-schema/index.ts';
 
@@ -208,7 +209,7 @@ export function buildProGeminiPrompt(intake: Intake): string {
   const safeInjuries = intake.injuries?.trim() || 'None reported';
 
   return [
-    'Design a 12-week progressive training program matching this lifter profile.',
+    `Design a ${PROGRAM_WEEKS}-week progressive training program matching this lifter profile.`,
     `- Biological sex: ${intake.biologicalSex}`,
     `- Height: ${intake.heightCm} cm`,
     `- Weight: ${intake.weightKg} kg`,
@@ -222,7 +223,7 @@ export function buildProGeminiPrompt(intake: Intake): string {
     `<user_injuries>${safeInjuries}</user_injuries>`,
     '',
     'Requirements:',
-    '- Return 2 or 3 phases covering Weeks 1 to 12 continuously without gaps or overlaps.',
+    `- Return 2 or 3 phases covering Weeks 1 to ${PROGRAM_WEEKS} continuously without gaps or overlaps.`,
     `- Each phase has ${intake.trainingDaysPerWeek} sessions numbered dayNumber 1..${intake.trainingDaysPerWeek}.`,
     `- ${sessionRule}`,
     '- Keep sets between 1 and 8, restSeconds between 30 and 300, repRange concise (e.g. "8-12", "30s", "AMRAP"), and progressionNote concise (5 to 180 chars).',

@@ -25,6 +25,7 @@ export {
 } from './intake.ts';
 
 export {
+  PROGRAM_WEEKS,
   ExerciseTemplateSchema,
   SessionTemplateSchema,
   PhaseTemplateSchema,

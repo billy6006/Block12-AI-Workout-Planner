@@ -65,8 +65,8 @@ function makeBp(name = 'Plan'): Blueprint {
   return {
     programName: name,
     phases: [
-      { startWeek: 1, endWeek: 6, phaseName: 'P1', sessions },
-      { startWeek: 7, endWeek: 12, phaseName: 'P2', sessions },
+      { startWeek: 1, endWeek: 2, phaseName: 'P1', sessions },
+      { startWeek: 3, endWeek: 4, phaseName: 'P2', sessions },
     ],
   };
 }

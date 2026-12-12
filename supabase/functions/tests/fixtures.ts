@@ -23,10 +23,10 @@ export function generateBlueprintFixture(): Blueprint {
   }));
 
   return {
-    programName: 'Block12 Stub 12-Week Plan',
+    programName: 'Block12 Stub 4-Week Plan',
     phases: [
-      { startWeek: 1, endWeek: 6, phaseName: 'Accumulation', sessions },
-      { startWeek: 7, endWeek: 12, phaseName: 'Peak', sessions },
+      { startWeek: 1, endWeek: 2, phaseName: 'Accumulation', sessions },
+      { startWeek: 3, endWeek: 4, phaseName: 'Peak', sessions },
     ],
   };
 }

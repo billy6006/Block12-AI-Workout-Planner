@@ -36,7 +36,7 @@ function makePlan(name: string) {
       phases: [
         {
           startWeek: 1,
-          endWeek: 6,
+          endWeek: 2,
           phaseName: 'Base',
           sessions: [1, 2, 3].map((d) => ({
             dayNumber: d,
@@ -60,8 +60,8 @@ function makePlan(name: string) {
           })),
         },
         {
-          startWeek: 7,
-          endWeek: 12,
+          startWeek: 3,
+          endWeek: 4,
           phaseName: 'Peak',
           sessions: [1, 2, 3].map((d) => ({
             dayNumber: d,
