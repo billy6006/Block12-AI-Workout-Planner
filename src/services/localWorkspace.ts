@@ -21,6 +21,9 @@ export interface ProfileRecord {
   intakeDraft?: Partial<Intake>;
   intake?: Intake;
   programStartDate?: string;
+  lastSelectedPlanId?: string;
+  lastSelectedWeek?: number;
+  lastSelectedDay?: number;
   updatedAt: string;
 }
 
@@ -197,6 +200,37 @@ export async function saveProgramStartDate(
         syncVersion: 0,
         activePlanId: null,
         programStartDate,
+        updatedAt: now,
+      };
+  await db.put('profiles', next);
+  return next;
+}
+
+export async function saveLastSelectedSession(
+  scope: WorkspaceScope,
+  planId: string,
+  weekNumber: number,
+  dayNumber: number
+): Promise<ProfileRecord> {
+  const db = await getWorkspaceDb();
+  const existing = await db.get('profiles', scope);
+  const now = new Date().toISOString();
+  const next: ProfileRecord = existing
+    ? {
+        ...existing,
+        lastSelectedPlanId: planId,
+        lastSelectedWeek: weekNumber,
+        lastSelectedDay: dayNumber,
+        updatedAt: now,
+      }
+    : {
+        scope,
+        schemaVersion: SCHEMA_VERSION,
+        syncVersion: 0,
+        activePlanId: null,
+        lastSelectedPlanId: planId,
+        lastSelectedWeek: weekNumber,
+        lastSelectedDay: dayNumber,
         updatedAt: now,
       };
   await db.put('profiles', next);
@@ -493,6 +527,13 @@ export async function listPlanExerciseLogs(
   return db.getAllFromIndex('exercise_logs', 'by_plan', [scope, planId]);
 }
 
+export async function listScopeExerciseLogs(
+  scope: WorkspaceScope
+): Promise<ExerciseLogRecord[]> {
+  const db = await getWorkspaceDb();
+  return db.getAllFromIndex('exercise_logs', 'by_scope', scope);
+}
+
 export async function saveExerciseLog(record: ExerciseLogRecord): Promise<void> {
   const db = await getWorkspaceDb();
   await db.put('exercise_logs', record);
@@ -670,6 +711,18 @@ export async function restoreCloudWorkspace(
         typeof pdata.programStartDate === 'string'
           ? pdata.programStartDate
           : existingProfile?.programStartDate,
+      lastSelectedPlanId:
+        typeof pdata.lastSelectedPlanId === 'string'
+          ? pdata.lastSelectedPlanId
+          : existingProfile?.lastSelectedPlanId,
+      lastSelectedWeek:
+        typeof pdata.lastSelectedWeek === 'number'
+          ? pdata.lastSelectedWeek
+          : existingProfile?.lastSelectedWeek,
+      lastSelectedDay:
+        typeof pdata.lastSelectedDay === 'number'
+          ? pdata.lastSelectedDay
+          : existingProfile?.lastSelectedDay,
       updatedAt: cloudProfile.updated_at,
     };
     await profilesStore.put(nextProfile);

@@ -33,6 +33,7 @@ import {
   saveConfirmedIntake,
   saveDisplayUnits,
   saveIntakeDraft,
+  saveLastSelectedSession,
   saveProgramStartDate,
   setPendingPreview,
   type CloudPlanRow,
@@ -86,6 +87,11 @@ export interface AppStoreContextValue {
   completeIntake: (intake: Intake) => Promise<void>;
   updateDisplayUnits: (displayUnits: DisplayUnits) => Promise<void>;
   updateProgramStartDate: (dateStr: string) => Promise<void>;
+  updateLastSelectedSession: (
+    planId: string,
+    weekNumber: number,
+    dayNumber: number
+  ) => Promise<void>;
   stagePreviewBlueprint: (
     blueprint: Blueprint,
     intake: Intake,
@@ -513,6 +519,19 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     [activeScope, maybeFlushProfile]
   );
 
+  const updateLastSelectedSession = useCallback(
+    async (planId: string, weekNumber: number, dayNumber: number) => {
+      const updated = await saveLastSelectedSession(
+        activeScope,
+        planId,
+        weekNumber,
+        dayNumber
+      );
+      setProfile(updated);
+    },
+    [activeScope]
+  );
+
   const stagePreviewBlueprint = useCallback(
     async (blueprint: Blueprint, intake: Intake, origin: PlanOrigin) => {
       const record: PendingPreviewRecord = {
@@ -616,6 +635,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         completeIntake,
         updateDisplayUnits,
         updateProgramStartDate,
+        updateLastSelectedSession,
         stagePreviewBlueprint,
         discardPreview,
         activatePendingPreview,

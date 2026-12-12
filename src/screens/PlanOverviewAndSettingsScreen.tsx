@@ -1,7 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DisplayUnits } from '@block12/plan-schema';
-import { computeProgramWeek, type PlanSession } from '../plans/planDocument.ts';
-import { formatWorkoutDescriptionUnits } from '../plans/unitFormat.ts';
+import {
+  computeProgramWeek,
+  type PlanDocument,
+  type PlanSession,
+} from '../plans/planDocument.ts';
+import {
+  computeSetVolume,
+  formatCompactVolume,
+  formatWorkoutDescriptionUnits,
+} from '../plans/unitFormat.ts';
 import {
   buildWorkoutSchedule,
   fmtDate,
@@ -11,8 +19,10 @@ import {
 import {
   exportFreeBackupJson,
   listPlanExerciseLogs,
+  listScopeExerciseLogs,
   saveExerciseLog,
   type ExerciseLogRecord,
+  type ProfileRecord,
   type SetLogEntry,
 } from '../services/localWorkspace.ts';
 import { formatSupportDiagnostics } from '../services/diagnostics.ts';
@@ -22,10 +32,17 @@ import { SignOutGuardModal } from './AuthScreens.tsx';
 import { useAppStore, type SyncBadgeState } from '../state/appStore.tsx';
 
 export interface PlanOverviewAndSettingsScreenProps {
-  initialTab?: 'plan' | 'settings';
+  initialTab?: 'plan' | 'stats' | 'settings';
 }
 
 type LogMap = Record<string, ExerciseLogRecord>;
+
+interface RestTimerState {
+  exerciseName: string;
+  totalSeconds: number;
+  remainingSeconds: number;
+  running: boolean;
+}
 
 function logKey(weekNumber: number, exerciseId: string): string {
   return `${weekNumber}:${exerciseId}`;
@@ -37,6 +54,56 @@ function inputRefKey(
   field: 'weight' | 'reps'
 ): string {
   return `${exerciseId}:${setIdx}:${field}`;
+}
+
+function formatTimerSeconds(totalSec: number): string {
+  const clamped = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(clamped / 60);
+  const secs = clamped % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function readStoredSession(
+  planId: string,
+  profile: ProfileRecord | null
+): { week: number; day: number } | null {
+  if (
+    profile?.lastSelectedPlanId === planId &&
+    typeof profile.lastSelectedWeek === 'number' &&
+    typeof profile.lastSelectedDay === 'number'
+  ) {
+    return { week: profile.lastSelectedWeek, day: profile.lastSelectedDay };
+  }
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(`block12:last_session:${planId}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { week?: unknown; day?: unknown };
+    if (typeof parsed.week === 'number' && typeof parsed.day === 'number') {
+      return { week: parsed.week, day: parsed.day };
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+  return null;
+}
+
+function resolveInitialWeekAndDay(
+  plan: PlanDocument | null | undefined,
+  profile: ProfileRecord | null
+): { week: number; day: number } {
+  if (!plan) return { week: 1, day: 1 };
+  const stored = readStoredSession(plan.id, profile);
+  if (stored) {
+    const week = Math.min(plan.weeks.length, Math.max(1, Math.floor(stored.week)));
+    const sessionCount = plan.weeks[week - 1]?.sessions.length ?? 1;
+    const day = Math.min(sessionCount, Math.max(1, Math.floor(stored.day)));
+    return { week, day };
+  }
+  return {
+    week: computeProgramWeek(plan.activatedAt, Date.now(), plan.weeks.length),
+    day: 1,
+  };
 }
 
 const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -57,6 +124,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     archivedPlans,
     updateDisplayUnits,
     updateProgramStartDate,
+    updateLastSelectedSession,
     removeArchivedPlan,
     resetLocalWorkspace,
     syncNow,
@@ -65,7 +133,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     navigate,
   } = useAppStore();
 
-  const [tab, setTab] = useState<'plan' | 'settings'>(initialTab);
+  const [tab, setTab] = useState<'plan' | 'stats' | 'settings'>(initialTab);
   const [confirmClear, setConfirmClear] = useState(false);
   const [showSignOutGuard, setShowSignOutGuard] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
@@ -77,11 +145,15 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     paused_pro_lapsed: 'Cloud backup paused — renew Pro to sync & restore',
     paused_needs_reauth: 'Sign in to resume backup',
   };
-  const [selectedWeek, setSelectedWeek] = useState<number>(() =>
-    activePlan ? computeProgramWeek(activePlan.activatedAt, Date.now(), activePlan.weeks.length) : 1
+  const [selectedWeek, setSelectedWeek] = useState<number>(
+    () => resolveInitialWeekAndDay(activePlan, profile).week
   );
-  const [selectedDay, setSelectedDay] = useState<number>(1);
+  const [selectedDay, setSelectedDay] = useState<number>(
+    () => resolveInitialWeekAndDay(activePlan, profile).day
+  );
   const [logRecords, setLogRecords] = useState<LogMap>({});
+  const [otherPlansVolume, setOtherPlansVolume] = useState<number>(0);
+  const [restTimer, setRestTimer] = useState<RestTimerState | null>(null);
 
   const [calOpen, setCalOpen] = useState(false);
   const [calMonth, setCalMonth] = useState<Date>(() => {
@@ -93,26 +165,71 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab]);
+
+  useEffect(() => {
     if (!activePlan) return;
-    setSelectedWeek(
-      computeProgramWeek(activePlan.activatedAt, Date.now(), activePlan.weeks.length)
-    );
-    setSelectedDay(1);
+    const resolved = resolveInitialWeekAndDay(activePlan, profile);
+    setSelectedWeek(resolved.week);
+    setSelectedDay(resolved.day);
     let mounted = true;
     const loadLogs = async () => {
-      const saved = await listPlanExerciseLogs(activeScope, activePlan.id);
+      const [saved, allScopeLogs] = await Promise.all([
+        listPlanExerciseLogs(activeScope, activePlan.id),
+        listScopeExerciseLogs(activeScope),
+      ]);
       if (!mounted) return;
       const mapped: LogMap = {};
       for (const rec of saved) {
         mapped[logKey(rec.weekNumber, rec.exerciseId)] = rec;
       }
+      let priorVolume = 0;
+      for (const rec of allScopeLogs) {
+        if (rec.planId === activePlan.id) continue;
+        for (const s of rec.sets) {
+          priorVolume += computeSetVolume(s.weight, s.reps);
+        }
+      }
       setLogRecords(mapped);
+      setOtherPlansVolume(priorVolume);
     };
     void loadLogs();
     return () => {
       mounted = false;
     };
-  }, [activeScope, activePlan]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeScope, activePlan?.id]);
+
+  useEffect(() => {
+    if (!restTimer?.running) return;
+    const timerId = setInterval(() => {
+      setRestTimer((prev) => {
+        if (!prev || !prev.running) return prev;
+        if (prev.remainingSeconds <= 1) {
+          return { ...prev, remainingSeconds: 0, running: false };
+        }
+        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+      });
+    }, 1000);
+    return () => {
+      clearInterval(timerId);
+    };
+  }, [restTimer?.running]);
+
+  const persistSession = (planId: string, week: number, day: number) => {
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(
+          `block12:last_session:${planId}`,
+          JSON.stringify({ week, day })
+        );
+      }
+    } catch {
+      // Ignore storage access errors in restricted environments
+    }
+    void updateLastSelectedSession(planId, week, day);
+  };
 
   const displayUnits: DisplayUnits =
     profile?.intake?.displayUnits ??
@@ -182,7 +299,8 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     exerciseId: string,
     totalSets: number,
     setIdx: number,
-    patch: Partial<SetLogEntry>
+    patch: Partial<SetLogEntry>,
+    restMeta?: { exerciseName: string; restSeconds: number }
   ) => {
     if (!activePlan) return;
     const key = logKey(selectedWeek, exerciseId);
@@ -191,10 +309,14 @@ export const PlanOverviewAndSettingsScreen: React.FC<
       return prevSets[i] ?? { setNumber: i + 1, weight: '', reps: '' };
     });
 
-    current[setIdx] = {
-      ...current[setIdx],
+    const prevEntry = current[setIdx];
+    const wasDone = Boolean(prevEntry.weight.trim() && prevEntry.reps.trim());
+    const nextEntry = {
+      ...prevEntry,
       ...patch,
     };
+    const isNowDone = Boolean(nextEntry.weight.trim() && nextEntry.reps.trim());
+    current[setIdx] = nextEntry;
 
     const nextRecord: ExerciseLogRecord = {
       scope: activeScope,
@@ -209,6 +331,15 @@ export const PlanOverviewAndSettingsScreen: React.FC<
       ...prev,
       [key]: nextRecord,
     }));
+
+    if (!wasDone && isNowDone && restMeta && restMeta.restSeconds > 0) {
+      setRestTimer({
+        exerciseName: restMeta.exerciseName,
+        totalSeconds: restMeta.restSeconds,
+        remainingSeconds: restMeta.restSeconds,
+        running: true,
+      });
+    }
 
     void saveExerciseLog(nextRecord);
   };
@@ -258,6 +389,30 @@ export const PlanOverviewAndSettingsScreen: React.FC<
       ? Math.round((completedSetsInSession / totalSetsInSession) * 100)
       : 0;
 
+  const dayVolume = currentSession
+    ? currentSession.exercises.reduce((sum, ex) => {
+        const exSets = logRecords[logKey(selectedWeek, ex.exerciseId)]?.sets ?? [];
+        let exVol = 0;
+        for (let i = 0; i < ex.sets; i++) {
+          const entry = exSets[i];
+          if (entry) {
+            exVol += computeSetVolume(entry.weight, entry.reps);
+          }
+        }
+        return sum + exVol;
+      }, 0)
+    : 0;
+
+  const activePlanVolume = Object.values(logRecords).reduce((sum, rec) => {
+    let recVol = 0;
+    for (const s of rec.sets) {
+      recVol += computeSetVolume(s.weight, s.reps);
+    }
+    return sum + recVol;
+  }, 0);
+
+  const allTimeVolume = otherPlansVolume + activePlanVolume;
+
   const syncDotColor =
     syncBadgeState === 'backed_up'
       ? 'bg-[#34d399]'
@@ -287,8 +442,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     : null;
 
   return (
-    <main className="mx-auto max-w-md space-y-6 px-5 py-8">
-      <div className="flex items-center justify-between gap-2 border-b border-white/[0.08] pb-4">
+    <main
+      className={`mx-auto max-w-md space-y-6 px-5 py-8 ${
+        tab === 'plan' && restTimer ? 'pb-28' : ''
+      }`}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-4">
         <div className="inline-flex rounded-[10px] border border-white/[0.08] bg-[#171614] p-1 text-[13px]">
           <button
             type="button"
@@ -303,6 +462,20 @@ export const PlanOverviewAndSettingsScreen: React.FC<
             }`}
           >
             My Plan
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setTab('stats');
+              navigate('/stats');
+            }}
+            className={`rounded-[7px] px-3 py-1 font-medium transition-colors duration-150 ${
+              tab === 'stats'
+                ? 'raised-control text-[#f0efe9]'
+                : 'text-[#a8a59e] hover:text-[#f0efe9]'
+            }`}
+          >
+            Stats
           </button>
           <button
             type="button"
@@ -369,7 +542,14 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     <select
                       aria-label="Program week"
                       value={selectedWeek}
-                      onChange={(e) => setSelectedWeek(Number(e.target.value))}
+                      onChange={(e) => {
+                        const wk = Number(e.target.value);
+                        const maxDay = activePlan.weeks[wk - 1]?.sessions.length ?? 1;
+                        const nextDay = Math.min(selectedDay, maxDay);
+                        setSelectedWeek(wk);
+                        setSelectedDay(nextDay);
+                        persistSession(activePlan.id, wk, nextDay);
+                      }}
                       className="raised-control font-mono-tabular h-8 rounded-lg px-2 text-xs font-medium text-[#fbbf24] focus:border-[#f59e0b] focus:outline-none"
                     >
                       {Array.from(
@@ -385,7 +565,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     <select
                       aria-label="Workout day"
                       value={currentSession.dayNumber}
-                      onChange={(e) => setSelectedDay(Number(e.target.value))}
+                      onChange={(e) => {
+                        const day = Number(e.target.value);
+                        setSelectedDay(day);
+                        persistSession(activePlan.id, selectedWeek, day);
+                      }}
                       className={`font-mono-tabular h-8 rounded-lg border px-2 text-xs font-medium transition-colors duration-150 focus:outline-none ${
                         currentDayCompleted
                           ? 'border-[#34d399]/40 bg-[#10b981]/[0.14] text-[#34d399]'
@@ -410,6 +594,14 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                         );
                       })}
                     </select>
+
+                    <span
+                      className="font-mono-tabular text-xs font-medium text-[#fbbf24]"
+                      aria-label="Total weight lifted"
+                    >
+                      {formatCompactVolume(dayVolume)}/{formatCompactVolume(allTimeVolume)}{' '}
+                      {weightUnit}
+                    </span>
                   </div>
 
                   <span className="text-[13px] font-medium text-[#a8a59e]">
@@ -437,17 +629,45 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 {currentSession.exercises.map((ex, exIdx) => {
                   const key = logKey(selectedWeek, ex.exerciseId);
                   const exSets = logRecords[key]?.sets ?? [];
+                  let completedExSets = 0;
+                  for (let i = 0; i < ex.sets; i++) {
+                    if (exSets[i]?.weight.trim() && exSets[i]?.reps.trim()) {
+                      completedExSets++;
+                    }
+                  }
+                  const isExerciseComplete = ex.sets > 0 && completedExSets >= ex.sets;
+
                   return (
                     <section
                       key={ex.exerciseId}
-                      className="surface-card overflow-hidden rounded-[14px]"
+                      data-exercise-completed={isExerciseComplete ? 'true' : 'false'}
+                      className={`overflow-hidden rounded-[14px] transition-colors duration-150 ${
+                        isExerciseComplete
+                          ? 'border border-[#34d399]/40 bg-[#10b981]/[0.12]'
+                          : 'surface-card'
+                      }`}
                     >
-                      <div className="border-b border-white/[0.06] px-4 pt-3 pb-3">
+                      <div
+                        className={`border-b px-4 pt-3 pb-3 ${
+                          isExerciseComplete
+                            ? 'border-[#34d399]/20'
+                            : 'border-white/[0.06]'
+                        }`}
+                      >
                         <div className="flex items-baseline justify-between gap-2">
-                          <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-[#f0efe9]">
+                          <h2
+                            className={`text-[15px] font-semibold tracking-[-0.01em] ${
+                              isExerciseComplete ? 'text-[#34d399]' : 'text-[#f0efe9]'
+                            }`}
+                          >
+                            {isExerciseComplete ? '✓ ' : ''}
                             {ex.name}
                           </h2>
-                          <span className="font-mono-tabular shrink-0 text-xs font-medium text-[#fbbf24]">
+                          <span
+                            className={`font-mono-tabular shrink-0 text-xs font-medium ${
+                              isExerciseComplete ? 'text-[#34d399]' : 'text-[#fbbf24]'
+                            }`}
+                          >
                             {ex.sets} x {ex.repRange} · {ex.restSeconds}s
                           </span>
                         </div>
@@ -478,6 +698,10 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                             prevEntry &&
                               (prevEntry.weight.trim() || prevEntry.reps.trim())
                           );
+                          const restMeta = {
+                            exerciseName: ex.name,
+                            restSeconds: ex.restSeconds,
+                          };
 
                           return (
                             <div
@@ -510,9 +734,13 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                 placeholder={`Weight (${weightUnit})`}
                                 value={entry.weight}
                                 onChange={(e) =>
-                                  updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
-                                    weight: e.target.value,
-                                  })
+                                  updateSetEntry(
+                                    ex.exerciseId,
+                                    ex.sets,
+                                    setIdx,
+                                    { weight: e.target.value },
+                                    restMeta
+                                  )
                                 }
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') {
@@ -542,9 +770,13 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                 placeholder={ex.repRange}
                                 value={entry.reps}
                                 onChange={(e) =>
-                                  updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
-                                    reps: e.target.value,
-                                  })
+                                  updateSetEntry(
+                                    ex.exerciseId,
+                                    ex.sets,
+                                    setIdx,
+                                    { reps: e.target.value },
+                                    restMeta
+                                  )
                                 }
                                 onKeyDown={(e) => {
                                   if (e.key === 'Enter') {
@@ -575,10 +807,16 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                     prevEntry.reps || '0'
                                   })`}
                                   onClick={() => {
-                                    updateSetEntry(ex.exerciseId, ex.sets, setIdx, {
-                                      weight: prevEntry.weight,
-                                      reps: prevEntry.reps,
-                                    });
+                                    updateSetEntry(
+                                      ex.exerciseId,
+                                      ex.sets,
+                                      setIdx,
+                                      {
+                                        weight: prevEntry.weight,
+                                        reps: prevEntry.reps,
+                                      },
+                                      restMeta
+                                    );
                                     focusInput(
                                       getNextWeightKey(currentSession, exIdx, setIdx)
                                     );
@@ -643,6 +881,46 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               </ul>
             </section>
           )}
+        </div>
+      ) : tab === 'stats' ? (
+        <div className="space-y-4">
+          <section className="surface-card overflow-hidden rounded-[14px]">
+            <div className="border-b border-white/[0.06] px-4 py-4">
+              <h1 className="text-[20px] font-medium tracking-[-0.02em] text-[#f0efe9]">
+                Stats
+              </h1>
+              <p className="mt-1 text-xs text-[#78756e]">
+                Volume and workout completion summary across your training logs.
+              </p>
+            </div>
+            <div className="grid grid-cols-3 divide-x divide-white/[0.06]">
+              <div className="px-4 py-4">
+                <p className="text-[11px] text-[#78756e]">Selected Day</p>
+                <p className="font-mono-tabular mt-1 text-base font-medium text-[#fbbf24]">
+                  {formatCompactVolume(dayVolume)} {weightUnit}
+                </p>
+              </div>
+              <div className="px-4 py-4">
+                <p className="text-[11px] text-[#78756e]">All-Time</p>
+                <p className="font-mono-tabular mt-1 text-base font-medium text-[#f0efe9]">
+                  {formatCompactVolume(allTimeVolume)} {weightUnit}
+                </p>
+              </div>
+              <div className="px-4 py-4">
+                <p className="text-[11px] text-[#78756e]">Workouts</p>
+                <p className="font-mono-tabular mt-1 text-base font-medium text-[#34d399]">
+                  {schedule ? `${schedule.completedCount}/${schedule.total}` : '0/0'}
+                </p>
+              </div>
+            </div>
+          </section>
+
+          <section className="surface-card rounded-[14px] p-4">
+            <h2 className="text-sm font-semibold text-[#f0efe9]">More Stats Coming Soon</h2>
+            <p className="mt-1 text-xs leading-relaxed text-[#78756e]">
+              Exercise PRs, weekly volume trends, and muscle-group breakdowns will live here.
+            </p>
+          </section>
         </div>
       ) : (
         <div className="space-y-4">
@@ -1070,6 +1348,13 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                         onClick={() => {
                           setSelectedWeek(item.weekNumber);
                           setSelectedDay(item.dayNumber);
+                          if (activePlan) {
+                            persistSession(
+                              activePlan.id,
+                              item.weekNumber,
+                              item.dayNumber
+                            );
+                          }
                           setCalOpen(false);
                         }}
                         className="raised-control shrink-0 rounded-lg px-3 py-1 text-xs font-medium text-[#fbbf24] hover:border-amber-500/35"
@@ -1082,6 +1367,113 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               ) : (
                 <p className="text-xs text-[#78756e]">No workout on this day.</p>
               )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {tab === 'plan' && restTimer && (
+        <div
+          role="region"
+          aria-label="Rest timer"
+          className="safe-bottom-bar fixed inset-x-0 bottom-0 z-40 border-t border-white/[0.08] bg-[#171614]/95 backdrop-blur-md"
+        >
+          <div className="mx-auto max-w-md space-y-2 px-5 pt-3">
+            <div className="h-[3px] w-full overflow-hidden rounded-full bg-[#21201d]">
+              <div
+                className={`h-full rounded-full transition-[width,background-color] duration-300 ${
+                  restTimer.remainingSeconds === 0 ? 'bg-[#34d399]' : 'bg-[#f59e0b]'
+                }`}
+                style={{
+                  width: `${
+                    restTimer.totalSeconds > 0
+                      ? Math.min(
+                          100,
+                          Math.round(
+                            (restTimer.remainingSeconds / restTimer.totalSeconds) * 100
+                          )
+                        )
+                      : 0
+                  }%`,
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <p
+                  className={`font-mono-tabular text-lg font-semibold leading-none ${
+                    restTimer.remainingSeconds === 0
+                      ? 'text-[#34d399]'
+                      : 'text-[#fbbf24]'
+                  }`}
+                >
+                  {formatTimerSeconds(restTimer.remainingSeconds)}
+                </p>
+                <p className="mt-1 truncate text-xs text-[#a8a59e]">
+                  {restTimer.remainingSeconds === 0
+                    ? `Rest complete · ${restTimer.exerciseName}`
+                    : `Rest · ${restTimer.exerciseName}`}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRestTimer((prev) => {
+                      if (!prev) return prev;
+                      const nextRem = Math.max(0, prev.remainingSeconds - 15);
+                      return {
+                        ...prev,
+                        remainingSeconds: nextRem,
+                        running: nextRem > 0 ? prev.running : false,
+                      };
+                    })
+                  }
+                  className="raised-control font-mono-tabular h-8 rounded-lg px-2 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9]"
+                >
+                  -15s
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRestTimer((prev) => {
+                      if (!prev) return prev;
+                      const nextRem = prev.remainingSeconds + 15;
+                      return {
+                        ...prev,
+                        totalSeconds: Math.max(prev.totalSeconds, nextRem),
+                        remainingSeconds: nextRem,
+                      };
+                    })
+                  }
+                  className="raised-control font-mono-tabular h-8 rounded-lg px-2 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9]"
+                >
+                  +15s
+                </button>
+                {restTimer.remainingSeconds > 0 && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setRestTimer((prev) =>
+                        prev ? { ...prev, running: !prev.running } : prev
+                      )
+                    }
+                    className="raised-control h-8 rounded-lg px-3 text-xs font-medium text-[#f0efe9]"
+                  >
+                    {restTimer.running ? 'Pause' : 'Resume'}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Dismiss rest timer"
+                  onClick={() => setRestTimer(null)}
+                  className="h-8 rounded-lg bg-[#f59e0b] px-3 text-xs font-semibold text-[#10100f] hover:bg-[#fbbf24]"
+                >
+                  {restTimer.remainingSeconds === 0 ? 'Done' : 'Skip'}
+                </button>
+              </div>
             </div>
           </div>
         </div>

@@ -19,7 +19,11 @@ import {
   readValidatedPlanFile,
 } from '../pasteExtractor.ts';
 import { buildWorkoutSchedule } from '../workoutCalendar.ts';
-import { formatWorkoutDescriptionUnits } from '../unitFormat.ts';
+import {
+  computeSetVolume,
+  formatCompactVolume,
+  formatWorkoutDescriptionUnits,
+} from '../unitFormat.ts';
 
 const sampleIntake: Intake = {
   biologicalSex: 'male',
@@ -286,5 +290,21 @@ describe('planDocument, promptBuilder, and pasteExtractor', () => {
     expect(
       formatWorkoutDescriptionUnits('Add 1 rep each week.', 'metric')
     ).toBe('Add 1 rep each week.');
+  });
+
+  it('computes set volume and formats compact volume labels cleanly', () => {
+    expect(computeSetVolume('135', '10')).toBe(1350);
+    expect(computeSetVolume('', '10')).toBe(0);
+    expect(computeSetVolume('0', '10')).toBe(0);
+    expect(computeSetVolume('abc', '10')).toBe(0);
+
+    expect(formatCompactVolume(0)).toBe('0');
+    expect(formatCompactVolume(-50)).toBe('0');
+    expect(formatCompactVolume(850)).toBe('850');
+    expect(formatCompactVolume(2500)).toBe('2.5k');
+    expect(formatCompactVolume(13000)).toBe('13k');
+    expect(formatCompactVolume(120000)).toBe('120k');
+    expect(formatCompactVolume(1_250_000)).toBe('1.3M');
+    expect(formatCompactVolume(12_000_000)).toBe('12M');
   });
 });

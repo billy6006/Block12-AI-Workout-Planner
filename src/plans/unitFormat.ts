@@ -47,3 +47,29 @@ export function formatWorkoutDescriptionUnits(
     return `${a} kg`;
   });
 }
+
+/** Computes single-set volume (weight * reps), returning 0 for empty or non-positive inputs. */
+export function computeSetVolume(weight: string, reps: string): number {
+  const w = parseFloat(weight);
+  const r = parseFloat(reps);
+  if (!Number.isFinite(w) || !Number.isFinite(r) || w <= 0 || r <= 0) {
+    return 0;
+  }
+  return w * r;
+}
+
+/** Formats total weight volume compactly (e.g. 0, 850, 2.5k, 13k, 120k, 1.2M). */
+export function formatCompactVolume(volume: number): string {
+  if (!Number.isFinite(volume) || volume <= 0) {
+    return '0';
+  }
+  if (volume < 1000) {
+    return String(Math.round(volume));
+  }
+  if (volume < 1_000_000) {
+    const k = volume / 1000;
+    return volume < 10_000 ? `${Number(k.toFixed(1))}k` : `${Math.round(k)}k`;
+  }
+  const m = volume / 1_000_000;
+  return volume < 10_000_000 ? `${Number(m.toFixed(1))}M` : `${Math.round(m)}M`;
+}

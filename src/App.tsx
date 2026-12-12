@@ -15,6 +15,7 @@ const KNOWN_ROUTES = new Set([
   '/generate',
   '/preview',
   '/plan',
+  '/stats',
   '/settings',
   '/auth',
   '/pro',
@@ -48,6 +49,8 @@ export const App: React.FC = () => {
       return <PlanPreviewScreen />;
     case '/plan':
       return <PlanOverviewAndSettingsScreen initialTab="plan" />;
+    case '/stats':
+      return <PlanOverviewAndSettingsScreen initialTab="stats" />;
     case '/settings':
       return <PlanOverviewAndSettingsScreen initialTab="settings" />;
     case '/auth':

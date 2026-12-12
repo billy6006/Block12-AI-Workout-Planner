@@ -110,10 +110,16 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     await user.click(pastePrevBtn);
     expect(weightInput2).toHaveValue('50');
     expect(await screen.findByLabelText('Dumbbell Goblet Squat Set 2 reps')).toHaveValue('12');
+    expect(await screen.findByRole('region', { name: 'Rest timer' })).toHaveTextContent('1:30');
+    expect(screen.getByLabelText('Total weight lifted')).toHaveTextContent('1.2k/1.2k lbs');
 
     // Switch day via picker
     await user.selectOptions(screen.getByLabelText('Workout day'), '2');
     expect(await screen.findByText(/Day 2 ·/)).toBeInTheDocument();
+
+    // Visit Stats tab between My Plan and Settings
+    await user.click(screen.getByRole('button', { name: 'Stats' }));
+    expect(await screen.findByText('More Stats Coming Soon')).toBeInTheDocument();
 
     // Clear local data in Settings (and test kg/lbs unit switch)
     await user.click(screen.getByRole('button', { name: 'Settings' }));

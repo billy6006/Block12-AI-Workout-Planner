@@ -11,11 +11,13 @@ import {
   listOutbox,
   listPlanExerciseLogs,
   listPlans,
+  listScopeExerciseLogs,
   promoteGuestToUser,
   saveAndActivatePlan,
   saveConfirmedIntake,
   saveExerciseLog,
   saveIntakeDraft,
+  saveLastSelectedSession,
   setInFlightGeneration,
   setPendingPreview,
   enqueueOutbox,
@@ -160,6 +162,16 @@ describe('localWorkspace IndexedDB repository', () => {
       updatedAt: new Date().toISOString(),
     });
     expect(await listPlanExerciseLogs('users/u1', conflictDoc.id)).toHaveLength(1);
+    expect(await listScopeExerciseLogs('users/u1')).toHaveLength(1);
+
+    const savedNav = await saveLastSelectedSession('users/u1', conflictDoc.id, 2, 3);
+    expect(savedNav.lastSelectedWeek).toBe(2);
+    expect(savedNav.lastSelectedDay).toBe(3);
+    expect((await getProfile('users/u1'))?.lastSelectedPlanId).toBe(conflictDoc.id);
+
+    const freshNav = await saveLastSelectedSession('users/u2', conflictDoc.id, 3, 2);
+    expect(freshNav.lastSelectedWeek).toBe(3);
+    expect(freshNav.lastSelectedDay).toBe(2);
 
     const exported = JSON.parse(await exportFreeBackupJson('users/u1'));
     expect(exported.plans).toHaveLength(1);
