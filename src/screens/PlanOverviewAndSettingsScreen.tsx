@@ -42,6 +42,74 @@ interface RestTimerState {
   totalSeconds: number;
   remainingSeconds: number;
   running: boolean;
+  completed: boolean;
+}
+
+const DEFAULT_REST_TIMER: RestTimerState = {
+  exerciseName: 'Custom rest',
+  totalSeconds: 60,
+  remainingSeconds: 60,
+  running: false,
+  completed: false,
+};
+
+let sharedAudioCtx: AudioContext | null = null;
+
+function getTimerAudioContext(): AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const Ctor =
+    window.AudioContext ??
+    (window as Window & { webkitAudioContext?: typeof AudioContext })
+      .webkitAudioContext;
+  if (!Ctor) return null;
+  if (!sharedAudioCtx) {
+    sharedAudioCtx = new Ctor();
+  }
+  return sharedAudioCtx;
+}
+
+function unlockTimerAudio(): void {
+  try {
+    const ctx = getTimerAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+  } catch {
+    // Ignore audio context errors in restricted environments
+  }
+}
+
+function playRestCompleteTone(): void {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate([120, 80, 120]);
+    }
+    const ctx = getTimerAudioContext();
+    if (!ctx) return;
+    if (ctx.state === 'suspended') {
+      void ctx.resume();
+    }
+    const now = ctx.currentTime;
+    const notes = [
+      { freq: 880, start: 0, dur: 0.16 },
+      { freq: 1174.66, start: 0.18, dur: 0.24 },
+    ];
+    for (const note of notes) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(note.freq, now + note.start);
+      gain.gain.setValueAtTime(0.001, now + note.start);
+      gain.gain.exponentialRampToValueAtTime(0.18, now + note.start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + note.start + note.dur);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + note.start);
+      osc.stop(now + note.start + note.dur + 0.02);
+    }
+  } catch {
+    // Ignore audio playback errors in unsupported browsers
+  }
 }
 
 function logKey(weekNumber: number, exerciseId: string): string {
@@ -153,7 +221,8 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   );
   const [logRecords, setLogRecords] = useState<LogMap>({});
   const [otherPlansVolume, setOtherPlansVolume] = useState<number>(0);
-  const [restTimer, setRestTimer] = useState<RestTimerState | null>(null);
+  const [restTimer, setRestTimer] = useState<RestTimerState>(DEFAULT_REST_TIMER);
+  const [timerMuted, setTimerMuted] = useState<boolean>(false);
 
   const [calOpen, setCalOpen] = useState(false);
   const [calMonth, setCalMonth] = useState<Date>(() => {
@@ -202,12 +271,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   }, [activeScope, activePlan?.id]);
 
   useEffect(() => {
-    if (!restTimer?.running) return;
+    if (!restTimer.running) return;
     const timerId = setInterval(() => {
       setRestTimer((prev) => {
-        if (!prev || !prev.running) return prev;
+        if (!prev.running) return prev;
         if (prev.remainingSeconds <= 1) {
-          return { ...prev, remainingSeconds: 0, running: false };
+          return { ...prev, remainingSeconds: 0, running: false, completed: true };
         }
         return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
       });
@@ -215,7 +284,13 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     return () => {
       clearInterval(timerId);
     };
-  }, [restTimer?.running]);
+  }, [restTimer.running]);
+
+  useEffect(() => {
+    if (restTimer.completed && !timerMuted) {
+      playRestCompleteTone();
+    }
+  }, [restTimer.completed, timerMuted]);
 
   const persistSession = (planId: string, week: number, day: number) => {
     try {
@@ -333,11 +408,13 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     }));
 
     if (!wasDone && isNowDone && restMeta && restMeta.restSeconds > 0) {
+      unlockTimerAudio();
       setRestTimer({
         exerciseName: restMeta.exerciseName,
         totalSeconds: restMeta.restSeconds,
         remainingSeconds: restMeta.restSeconds,
         running: true,
+        completed: false,
       });
     }
 
@@ -441,10 +518,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         })}`
     : null;
 
+  const showTimerBar = tab === 'plan' && Boolean(activePlan && currentSession);
+
   return (
     <main
       className={`mx-auto max-w-md space-y-6 px-5 py-8 ${
-        tab === 'plan' && restTimer ? 'pb-28' : ''
+        showTimerBar ? 'pb-28' : ''
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-4">
@@ -1372,7 +1451,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         </div>
       )}
 
-      {tab === 'plan' && restTimer && (
+      {showTimerBar && (
         <div
           role="region"
           aria-label="Rest timer"
@@ -1382,7 +1461,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
             <div className="h-[3px] w-full overflow-hidden rounded-full bg-[#21201d]">
               <div
                 className={`h-full rounded-full transition-[width,background-color] duration-300 ${
-                  restTimer.remainingSeconds === 0 ? 'bg-[#34d399]' : 'bg-[#f59e0b]'
+                  restTimer.completed
+                    ? 'bg-[#34d399]'
+                    : restTimer.running
+                      ? 'bg-[#f59e0b]'
+                      : 'bg-[#78756e]'
                 }`}
                 style={{
                   width: `${
@@ -1399,79 +1482,159 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               />
             </div>
 
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
                 <p
                   className={`font-mono-tabular text-lg font-semibold leading-none ${
-                    restTimer.remainingSeconds === 0
+                    restTimer.completed
                       ? 'text-[#34d399]'
-                      : 'text-[#fbbf24]'
+                      : restTimer.running
+                        ? 'text-[#fbbf24]'
+                        : 'text-[#f0efe9]'
                   }`}
                 >
                   {formatTimerSeconds(restTimer.remainingSeconds)}
                 </p>
                 <p className="mt-1 truncate text-xs text-[#a8a59e]">
-                  {restTimer.remainingSeconds === 0
+                  {restTimer.completed
                     ? `Rest complete · ${restTimer.exerciseName}`
-                    : `Rest · ${restTimer.exerciseName}`}
+                    : restTimer.running
+                      ? `Rest · ${restTimer.exerciseName}`
+                      : `Rest timer · ${restTimer.exerciseName}`}
                 </p>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
-                  onClick={() =>
+                  aria-label={timerMuted ? 'Unmute timer sound' : 'Mute timer sound'}
+                  aria-pressed={timerMuted}
+                  title={timerMuted ? 'Sound off' : 'Sound on'}
+                  onClick={() => {
+                    if (timerMuted) unlockTimerAudio();
+                    setTimerMuted((m) => !m);
+                  }}
+                  className={`raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
+                    timerMuted ? 'text-[#78756e]' : 'text-[#fbbf24]'
+                  }`}
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    className="h-4 w-4"
+                    aria-hidden="true"
+                  >
+                    <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5" />
+                    {timerMuted ? (
+                      <>
+                        <line x1="22" x2="16" y1="9" y2="15" />
+                        <line x1="16" x2="22" y1="9" y2="15" />
+                      </>
+                    ) : (
+                      <path d="M15.54 8.46a5 5 0 0 1 0 7.07" />
+                    )}
+                  </svg>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    unlockTimerAudio();
                     setRestTimer((prev) => {
-                      if (!prev) return prev;
+                      if (!prev.running) {
+                        const nextTotal = Math.max(15, prev.totalSeconds - 15);
+                        return {
+                          ...prev,
+                          totalSeconds: nextTotal,
+                          remainingSeconds: nextTotal,
+                          completed: false,
+                        };
+                      }
                       const nextRem = Math.max(0, prev.remainingSeconds - 15);
                       return {
                         ...prev,
                         remainingSeconds: nextRem,
-                        running: nextRem > 0 ? prev.running : false,
+                        running: nextRem > 0,
+                        completed: nextRem === 0,
                       };
-                    })
-                  }
+                    });
+                  }}
                   className="raised-control font-mono-tabular h-8 rounded-lg px-2 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9]"
                 >
                   -15s
                 </button>
                 <button
                   type="button"
-                  onClick={() =>
+                  onClick={() => {
+                    unlockTimerAudio();
                     setRestTimer((prev) => {
-                      if (!prev) return prev;
+                      if (!prev.running) {
+                        const nextTotal = prev.totalSeconds + 15;
+                        return {
+                          ...prev,
+                          totalSeconds: nextTotal,
+                          remainingSeconds: nextTotal,
+                          completed: false,
+                        };
+                      }
                       const nextRem = prev.remainingSeconds + 15;
                       return {
                         ...prev,
                         totalSeconds: Math.max(prev.totalSeconds, nextRem),
                         remainingSeconds: nextRem,
+                        completed: false,
                       };
-                    })
-                  }
+                    });
+                  }}
                   className="raised-control font-mono-tabular h-8 rounded-lg px-2 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9]"
                 >
                   +15s
                 </button>
-                {restTimer.remainingSeconds > 0 && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setRestTimer((prev) =>
-                        prev ? { ...prev, running: !prev.running } : prev
-                      )
-                    }
-                    className="raised-control h-8 rounded-lg px-3 text-xs font-medium text-[#f0efe9]"
-                  >
-                    {restTimer.running ? 'Pause' : 'Resume'}
-                  </button>
-                )}
                 <button
                   type="button"
-                  aria-label="Dismiss rest timer"
-                  onClick={() => setRestTimer(null)}
+                  onClick={() => {
+                    unlockTimerAudio();
+                    setRestTimer((prev) => {
+                      if (prev.running) {
+                        return { ...prev, running: false };
+                      }
+                      if (prev.completed || prev.remainingSeconds === 0) {
+                        return {
+                          ...prev,
+                          remainingSeconds: prev.totalSeconds,
+                          running: true,
+                          completed: false,
+                        };
+                      }
+                      return { ...prev, running: true, completed: false };
+                    });
+                  }}
                   className="h-8 rounded-lg bg-[#f59e0b] px-3 text-xs font-semibold text-[#10100f] hover:bg-[#fbbf24]"
                 >
-                  {restTimer.remainingSeconds === 0 ? 'Done' : 'Skip'}
+                  {restTimer.running
+                    ? 'Pause'
+                    : restTimer.remainingSeconds > 0 &&
+                        restTimer.remainingSeconds < restTimer.totalSeconds
+                      ? 'Resume'
+                      : 'Start'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRestTimer((prev) => ({
+                      ...prev,
+                      remainingSeconds: prev.totalSeconds,
+                      running: false,
+                      completed: false,
+                    }))
+                  }
+                  className="raised-control h-8 rounded-lg px-2 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9]"
+                >
+                  Reset
                 </button>
               </div>
             </div>
