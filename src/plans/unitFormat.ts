@@ -22,7 +22,6 @@ function formatKgFromLbs(lbsValue: number): string {
   return Number.isInteger(kg) ? String(kg) : kg.toFixed(1);
 }
 
-/** Converts inline weight mentions (kg <-> lbs) inside workout descriptions to match selected displayUnits. */
 export function formatWorkoutDescriptionUnits(
   text: string,
   displayUnits: DisplayUnits
@@ -48,7 +47,6 @@ export function formatWorkoutDescriptionUnits(
   });
 }
 
-/** Computes single-set volume (weight * reps), returning 0 for empty or non-positive inputs. */
 export function computeSetVolume(weight: string, reps: string): number {
   const w = parseFloat(weight);
   const r = parseFloat(reps);
@@ -58,7 +56,6 @@ export function computeSetVolume(weight: string, reps: string): number {
   return w * r;
 }
 
-/** Formats total weight volume compactly (e.g. 0, 850, 2.5k, 13k, 120k, 1.2M). */
 export function formatCompactVolume(volume: number): string {
   if (!Number.isFinite(volume) || volume <= 0) {
     return '0';

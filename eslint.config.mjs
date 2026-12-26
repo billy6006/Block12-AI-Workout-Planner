@@ -6,6 +6,7 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
+      'phone-beta/**',
       'coverage/**',
       'supabase/functions/*/**',
       '!supabase/functions/_shared/**',

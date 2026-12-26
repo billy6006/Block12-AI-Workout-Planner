@@ -78,13 +78,11 @@ export type Intake = z.infer<typeof IntakeSchema>;
 const CM_PER_INCH = 2.54;
 const LBS_PER_KG = 2.20462262185;
 
-/** Converts feet and inches to rounded whole centimeters. */
 export function feetInchesToCm(feet: number, inches: number): number {
   const totalInches = Math.max(0, feet * 12 + inches);
   return Math.round(totalInches * CM_PER_INCH);
 }
 
-/** Converts centimeters into feet and inches with 12-inch rollover normalization. */
 export function cmToFeetInches(cm: number): { feet: number; inches: number } {
   const roundedTotalInches = Math.max(0, Math.round(cm / CM_PER_INCH));
   const feet = Math.floor(roundedTotalInches / 12);
@@ -92,12 +90,10 @@ export function cmToFeetInches(cm: number): { feet: number; inches: number } {
   return { feet, inches };
 }
 
-/** Converts pounds to kilograms rounded to 1 decimal place. */
 export function lbsToKg(lbs: number): number {
   return Math.round((lbs / LBS_PER_KG) * 10) / 10;
 }
 
-/** Converts kilograms to whole pounds. */
 export function kgToLbs(kg: number): number {
   return Math.round(kg * LBS_PER_KG);
 }

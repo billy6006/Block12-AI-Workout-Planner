@@ -8,7 +8,6 @@ export function isSupabaseConfigured(): boolean {
   return Boolean(url && key);
 }
 
-/** Lazily initializes an offline-resilient Supabase browser client with manual refresh lifecycle. */
 export function getSupabaseClient(): SupabaseClient | null {
   if (cachedClient !== undefined) {
     return cachedClient;
@@ -35,7 +34,6 @@ export function resetSupabaseClientForTests(): void {
   cachedClient = undefined;
 }
 
-/** Starts token auto-refresh only while online and visible, without blocking offline cold boots. */
 export function bindOnlineAuthRefresh(client: SupabaseClient | null): () => void {
   if (!client || typeof window === 'undefined' || typeof document === 'undefined') {
     return () => {};

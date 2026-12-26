@@ -70,7 +70,6 @@ function getCompletionDate(
   return latestIso ? fmtDate(new Date(latestIso)) : todayStr();
 }
 
-/** Projects completed sessions onto completion dates and future workouts onto calendar dates. */
 export function buildWorkoutSchedule(
   plan: PlanDocument,
   logs: ExerciseLogRecord[],

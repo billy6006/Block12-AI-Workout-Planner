@@ -83,7 +83,6 @@ function hasUnbalancedBraces(text: string): boolean {
   return inString || depth !== 0;
 }
 
-/** Validates extension and byte size before reading an imported plan file. */
 export async function readValidatedPlanFile(file: File): Promise<ReadPlanFileResult> {
   const lowerName = file.name.toLowerCase();
   const hasValidExt = VALID_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
@@ -178,7 +177,6 @@ function normalizeBlueprintAliases(raw: unknown): unknown {
   };
 }
 
-/** Parses pasted or imported Free AI Workout Text and classifies failures deterministically. */
 export function extractBlueprintFromPaste(
   rawText: string,
   intake: Intake

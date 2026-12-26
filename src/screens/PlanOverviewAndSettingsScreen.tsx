@@ -169,7 +169,7 @@ function resolveInitialWeekAndDay(
     return { week, day };
   }
   return {
-    week: computeProgramWeek(plan.activatedAt, Date.now(), plan.weeks.length),
+    week: computeProgramWeek(plan.activatedAt),
     day: 1,
   };
 }
@@ -197,6 +197,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     resetLocalWorkspace,
     syncNow,
     restoreFromCloud,
+    cancelPendingRestore,
     handleSignOut,
     navigate,
   } = useAppStore();
@@ -205,6 +206,16 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   const [confirmClear, setConfirmClear] = useState(false);
   const [showSignOutGuard, setShowSignOutGuard] = useState(false);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [pendingRestoreConfirm, setPendingRestoreConfirm] = useState<{
+    reason: 'empty_cloud_snapshot' | 'pending_local_changes';
+    message: string;
+    confirmationToken: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setPendingRestoreConfirm(null);
+  }, [userId]);
 
   const SYNC_BADGE_LABELS: Record<SyncBadgeState, string> = {
     local_only: 'Saved on this device only',
@@ -238,6 +249,8 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   }, [initialTab]);
 
   useEffect(() => {
+    setLogRecords({});
+    setOtherPlansVolume(0);
     if (!activePlan) return;
     const resolved = resolveInitialWeekAndDay(activePlan, profile);
     setSelectedWeek(resolved.week);
@@ -1116,6 +1129,58 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 </p>
               )}
 
+              {pendingRestoreConfirm && (
+                <div
+                  role="alert"
+                  className="space-y-2 rounded-lg border border-[#f59e0b]/35 bg-[#f59e0b]/[0.08] p-3 text-xs text-[#f0efe9]"
+                >
+                  <p>{pendingRestoreConfirm.message}</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={restoreBusy}
+                      onClick={() => {
+                        cancelPendingRestore();
+                        setPendingRestoreConfirm(null);
+                        setSettingsMsg('Restore canceled. Local data was preserved.');
+                      }}
+                      className="raised-control h-9 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] disabled:opacity-50"
+                    >
+                      Keep Local Data
+                    </button>
+                    <button
+                      type="button"
+                      disabled={restoreBusy}
+                      onClick={() => {
+                        const token = pendingRestoreConfirm.confirmationToken;
+                        setRestoreBusy(true);
+                        void restoreFromCloud({ confirmationToken: token })
+                          .then((res) => {
+                            if (res.status === 'restored') {
+                              setPendingRestoreConfirm(null);
+                              setSettingsMsg('Restored latest plans from cloud backup.');
+                            } else if (res.status === 'needs_confirmation') {
+                              setPendingRestoreConfirm({
+                                reason: res.reason,
+                                message: res.message,
+                                confirmationToken: res.confirmationToken,
+                              });
+                              setSettingsMsg(null);
+                            } else {
+                              setPendingRestoreConfirm(null);
+                              setSettingsMsg(res.message);
+                            }
+                          })
+                          .finally(() => setRestoreBusy(false));
+                      }}
+                      className="h-9 rounded-[10px] border border-[#fb7185]/40 bg-[#f43f5e]/[0.16] px-3 text-xs font-semibold text-[#fb7185] disabled:opacity-50"
+                    >
+                      Overwrite Local Data
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {userId ? (
                 <div className="space-y-2">
                   {tierStatus === 'pro_active' && (
@@ -1139,12 +1204,29 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            void restoreFromCloud().then(() =>
-                              setSettingsMsg('Restored latest plans from cloud backup.')
-                            )
-                          }
-                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20"
+                          disabled={restoreBusy}
+                          onClick={() => {
+                            setRestoreBusy(true);
+                            void restoreFromCloud()
+                              .then((res) => {
+                                if (res.status === 'restored') {
+                                  setPendingRestoreConfirm(null);
+                                  setSettingsMsg('Restored latest plans from cloud backup.');
+                                } else if (res.status === 'needs_confirmation') {
+                                  setPendingRestoreConfirm({
+                                    reason: res.reason,
+                                    message: res.message,
+                                    confirmationToken: res.confirmationToken,
+                                  });
+                                  setSettingsMsg(null);
+                                } else {
+                                  setPendingRestoreConfirm(null);
+                                  setSettingsMsg(res.message);
+                                }
+                              })
+                              .finally(() => setRestoreBusy(false));
+                          }}
+                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20 disabled:opacity-50"
                         >
                           Restore from Cloud
                         </button>

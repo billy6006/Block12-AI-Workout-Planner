@@ -64,7 +64,6 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     expect(screen.queryByRole('button', { name: /Sign in/i })).toBeNull();
     await user.click(startBtn);
 
-    // Step 1..9 defaults allow stepping straight through
     for (let s = 1; s < 9; s++) {
       await user.click(screen.getByRole('button', { name: 'Continue' }));
     }
@@ -75,7 +74,6 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     await user.click(screen.getByRole('button', { name: 'Import Text' }));
     expect(await screen.findByRole('button', { name: 'Copy Fix Prompt' })).toBeInTheDocument();
 
-    // Valid paste -> Preview -> Activate
     await user.clear(textarea);
     await user.click(textarea);
     await user.paste(validReplyJson());
@@ -89,14 +87,12 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     expect(screen.getByText('Saved on this device only')).toBeInTheDocument();
     expect(screen.queryByText(/Day 2 ·/)).toBeNull();
 
-    // Open monthly calendar modal (button sits left of Week selector)
     await user.click(screen.getByRole('button', { name: 'Open calendar' }));
     const calendarDialog = await screen.findByRole('dialog', { name: 'Workout schedule calendar' });
     expect(calendarDialog).toHaveTextContent(/workouts completed/i);
     await user.click(screen.getByRole('button', { name: 'Close calendar' }));
     expect(screen.queryByRole('dialog', { name: 'Workout schedule calendar' })).toBeNull();
 
-    // Log Set 1 weight -> Enter moves focus to Set 1 reps -> Set 2 shows Paste prev
     const weightInput1 = await screen.findByLabelText('Dumbbell Goblet Squat Set 1 weight');
     const repsInput1 = await screen.findByLabelText('Dumbbell Goblet Squat Set 1 reps');
     await user.type(weightInput1, '50{Enter}');
@@ -113,15 +109,12 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     expect(await screen.findByRole('region', { name: 'Rest timer' })).toHaveTextContent('1:30');
     expect(screen.getByLabelText('Total weight lifted')).toHaveTextContent('1.2k/1.2k lbs');
 
-    // Switch day via picker
     await user.selectOptions(screen.getByLabelText('Workout day'), '2');
     expect(await screen.findByText(/Day 2 ·/)).toBeInTheDocument();
 
-    // Visit Stats tab between My Plan and Settings
     await user.click(screen.getByRole('button', { name: 'Stats' }));
     expect(await screen.findByText('More Stats Coming Soon')).toBeInTheDocument();
 
-    // Clear local data in Settings (and test kg/lbs unit switch)
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Kilograms (kg)' }));
     await user.click(screen.getByRole('button', { name: 'My Plan' }));

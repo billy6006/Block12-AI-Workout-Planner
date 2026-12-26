@@ -2,7 +2,6 @@ import { EQUIPMENT_LABELS, PROGRAM_WEEKS, type Intake } from '@block12/plan-sche
 
 export const BLOCK12_PROMPT_SENTINEL = '[BLOCK12_PROMPT_V1]';
 
-/** Builds the Free Copy-Paste prompt containing the sentinel and strict schema/invariant rules. */
 export function buildFreeCopyPastePrompt(intake: Intake): string {
   const equipmentNames = intake.equipment
     .map((eq) =>
@@ -49,7 +48,6 @@ export function buildFreeCopyPastePrompt(intake: Intake): string {
   ].join('\n');
 }
 
-/** Builds a targeted follow-up fix prompt for the user to paste into the same external AI chat. */
 export function buildFixPrompt(rawText: string, reasons: string[]): string {
   const preview = rawText.trim().slice(0, 400);
   const issues = reasons.length > 0 ? reasons.map((r) => `- ${r}`).join('\n') : '- Response did not match the requested format.';

@@ -1,5 +1,7 @@
 import { computeProgramWeek } from '../plans/planDocument.ts';
 import {
+  applyGuestMergeTransaction,
+  captureWorkspaceRevision,
   clearWorkspace,
   getProfile,
   hasWorkspaceData,
@@ -7,17 +9,17 @@ import {
   listPlans,
   promoteGuestToUser,
   restoreCloudWorkspace,
-  saveAndActivatePlan,
-  type CloudPlanRow,
-  type CloudProfileRow,
 } from './localWorkspace.ts';
 import { getSupabaseClient } from './supabaseClient.ts';
 import { reconcileSubscription, type ReconcileResult } from './stripeClient.ts';
 import {
+  CloudSnapshotError,
   enqueuePlanActivationSync,
   enqueuePlanUpsertSync,
   enqueueProfileSync,
+  fetchCloudWorkspaceSnapshot,
   flushOutbox,
+  type CloudWorkspaceSnapshot,
 } from './syncOutbox.ts';
 
 declare global {
@@ -41,13 +43,16 @@ declare global {
 
 let turnstileLoadPromise: Promise<void> | null = null;
 
+export function getTurnstileSiteKey(): string {
+  return import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() ?? '';
+}
+
 export function resetTurnstileLoaderForTests(): void {
   turnstileLoadPromise = null;
 }
 
-/** Lazy-loads Cloudflare Turnstile API script only when needed online on auth/deletion views. */
 export async function loadTurnstileScript(): Promise<boolean> {
-  const siteKey = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim();
+  const siteKey = getTurnstileSiteKey();
   if (!siteKey) {
     return false;
   }
@@ -65,16 +70,35 @@ export async function loadTurnstileScript(): Promise<boolean> {
     turnstileLoadPromise = new Promise<void>((resolve, reject) => {
       const existing = document.querySelector('script[data-block12-turnstile]');
       if (existing) {
-        resolve();
-        return;
+        if (window.turnstile) {
+          resolve();
+          return;
+        }
+        existing.remove();
       }
       const script = document.createElement('script');
       script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
       script.async = true;
       script.defer = true;
       script.dataset.block12Turnstile = 'true';
-      script.onload = () => resolve();
-      script.onerror = () => reject(new Error('Unable to load Cloudflare Turnstile verification.'));
+      script.onload = () => {
+        if (!window.turnstile) {
+          script.remove();
+          turnstileLoadPromise = null;
+          reject(
+            new Error('Unable to load human verification. Check your connection and try again.')
+          );
+          return;
+        }
+        resolve();
+      };
+      script.onerror = () => {
+        script.remove();
+        turnstileLoadPromise = null;
+        reject(
+          new Error('Unable to load human verification. Check your connection and try again.')
+        );
+      };
       document.head.appendChild(script);
     });
   }
@@ -97,7 +121,12 @@ export type PostSignInResolution =
   | { kind: 'ready'; quota: ProQuotaStatus }
   | { kind: 'unpaid'; quota: ProQuotaStatus; keepGuest: true }
   | { kind: 'expired_pro'; quota: ProQuotaStatus; keepGuest: true }
-  | { kind: 'needs_merge'; quota: ProQuotaStatus; cloudWeekNumber: number };
+  | {
+      kind: 'needs_merge';
+      quota: ProQuotaStatus;
+      cloudWeekNumber: number;
+      source: 'cloud' | 'local_account';
+    };
 
 function requireClient() {
   const client = getSupabaseClient();
@@ -107,11 +136,20 @@ function requireClient() {
   return client;
 }
 
+function requireCaptchaToken(captchaToken: string): string {
+  const trimmed = captchaToken.trim();
+  if (!trimmed) {
+    throw new Error('Please complete human verification before continuing.');
+  }
+  return trimmed;
+}
+
 export async function signUpWithTurnstile(
   email: string,
   password: string,
   captchaToken: string
 ): Promise<{ userId: string | null; needsConfirmation: boolean }> {
+  const token = requireCaptchaToken(captchaToken);
   const client = requireClient();
   const emailRedirectTo =
     typeof window !== 'undefined' ? `${window.location.origin}/auth` : undefined;
@@ -119,7 +157,7 @@ export async function signUpWithTurnstile(
     email: email.trim().toLowerCase(),
     password,
     options: {
-      captchaToken,
+      captchaToken: token,
       emailRedirectTo,
     },
   });
@@ -134,6 +172,7 @@ export async function resendSignupConfirmation(
   email: string,
   captchaToken: string
 ): Promise<void> {
+  const token = requireCaptchaToken(captchaToken);
   const client = requireClient();
   const emailRedirectTo =
     typeof window !== 'undefined' ? `${window.location.origin}/auth` : undefined;
@@ -141,7 +180,7 @@ export async function resendSignupConfirmation(
     type: 'signup',
     email: email.trim().toLowerCase(),
     options: {
-      captchaToken,
+      captchaToken: token,
       emailRedirectTo,
     },
   });
@@ -153,11 +192,12 @@ export async function signInWithTurnstile(
   password: string,
   captchaToken: string
 ): Promise<{ userId: string }> {
+  const token = requireCaptchaToken(captchaToken);
   const client = requireClient();
   const { data, error } = await client.auth.signInWithPassword({
     email: email.trim().toLowerCase(),
     password,
-    options: { captchaToken },
+    options: { captchaToken: token },
   });
   if (error || !data.user) {
     throw new Error(error?.message ?? 'Invalid login credentials.');
@@ -169,6 +209,7 @@ export async function sendPasswordResetEmail(
   email: string,
   captchaToken: string
 ): Promise<void> {
+  const token = requireCaptchaToken(captchaToken);
   const client = requireClient();
   const redirectTo =
     typeof window !== 'undefined'
@@ -176,7 +217,7 @@ export async function sendPasswordResetEmail(
       : undefined;
   const { error } = await client.auth.resetPasswordForEmail(
     email.trim().toLowerCase(),
-    { captchaToken, redirectTo }
+    { captchaToken: token, redirectTo }
   );
   if (error) throw new Error(error.message);
 }
@@ -190,10 +231,7 @@ export async function updateAccountPassword(newPassword: string): Promise<void> 
 export interface PostSignInDeps {
   getQuotaStatus: () => Promise<ProQuotaStatus>;
   reconcile: () => Promise<ReconcileResult>;
-  fetchCloudSnapshot: (userId: string) => Promise<{
-    profile: CloudProfileRow | null;
-    plans: CloudPlanRow[];
-  }>;
+  fetchCloudSnapshot: (userId: string) => Promise<CloudWorkspaceSnapshot>;
 }
 
 function createDefaultPostSignInDeps(): PostSignInDeps {
@@ -207,24 +245,7 @@ function createDefaultPostSignInDeps(): PostSignInDeps {
       return data as ProQuotaStatus;
     },
     reconcile: () => reconcileSubscription(),
-    fetchCloudSnapshot: async (userId) => {
-      const client = requireClient();
-      const [{ data: pData }, { data: plansData }] = await Promise.all([
-        client
-          .from('user_profiles')
-          .select('user_id, active_plan_id, sync_version, profile_data, updated_at')
-          .eq('user_id', userId)
-          .maybeSingle(),
-        client
-          .from('plans')
-          .select('id, origin, status, sync_version, schema_version, plan_data, created_at, updated_at')
-          .eq('user_id', userId),
-      ]);
-      return {
-        profile: (pData as CloudProfileRow | null) ?? null,
-        plans: (plansData as CloudPlanRow[] | null) ?? [],
-      };
-    },
+    fetchCloudSnapshot: (userId) => fetchCloudWorkspaceSnapshot(userId),
   };
 }
 
@@ -257,17 +278,37 @@ export async function resolvePostSignInWorkspace(
     const cloudWeekNumber = quota.active_plan_activated_at
       ? computeProgramWeek(quota.active_plan_activated_at)
       : 1;
-    return { kind: 'needs_merge', quota, cloudWeekNumber };
+    return { kind: 'needs_merge', quota, cloudWeekNumber, source: 'cloud' };
   }
 
   if (quota.has_active_cloud_data) {
-    const snapshot = await deps.fetchCloudSnapshot(userId);
-    await restoreCloudWorkspace(userId, snapshot.profile, snapshot.plans);
+    const userScope = `users/${userId}` as const;
+    const expectedRevision = await captureWorkspaceRevision(userScope);
+    if (expectedRevision.pendingOutboxIds.length === 0) {
+      const snapshot = await deps.fetchCloudSnapshot(userId);
+      if (snapshot.profile === null && snapshot.plans.length === 0) {
+        throw new CloudSnapshotError(
+          'partial',
+          'Cloud reported active data but returned an empty snapshot.'
+        );
+      }
+      await restoreCloudWorkspace(userId, snapshot.profile, snapshot.plans, {
+        expectedRevision,
+      });
+    }
   } else if (localGuestHasData) {
-    await promoteGuestToUser(userId, { forceOverwrite: true });
+    const userScope = `users/${userId}` as const;
+    const localAccountHasData = await hasWorkspaceData(userScope);
+    if (localAccountHasData) {
+      return { kind: 'needs_merge', quota, cloudWeekNumber: 1, source: 'local_account' };
+    }
+    const promoted = await promoteGuestToUser(userId);
+    if (promoted.conflict) {
+      return { kind: 'needs_merge', quota, cloudWeekNumber: 1, source: 'local_account' };
+    }
     const [profile, plans] = await Promise.all([
-      getProfile(`users/${userId}`),
-      listPlans(`users/${userId}`),
+      getProfile(userScope),
+      listPlans(userScope),
     ]);
     for (const plan of plans) {
       if (plan.status === 'archived') {
@@ -288,68 +329,45 @@ export async function resolvePostSignInWorkspace(
 export async function applyMergeChoice(
   userId: string,
   choice: 'keep_cloud' | 'keep_local',
-  customDeps?: Partial<PostSignInDeps & { flush: (uid: string) => Promise<unknown> }>
+  customDeps?: Partial<PostSignInDeps & { flush: (uid: string) => Promise<unknown> }>,
+  source: 'cloud' | 'local_account' = 'cloud'
 ): Promise<void> {
   const deps = {
     ...createDefaultPostSignInDeps(),
     flush: (uid: string) => flushOutbox(uid),
     ...customDeps,
   };
-  const snapshot = await deps.fetchCloudSnapshot(userId);
-  const guestPlans = await listPlans('guest');
-  const guestProfile = await getProfile('guest');
-
-  if (choice === 'keep_cloud') {
-    await restoreCloudWorkspace(userId, snapshot.profile, snapshot.plans);
-    const archivedGuestPlans = guestPlans.map((p) => ({
-      ...p,
-      scope: `users/${userId}` as const,
-      status: 'archived' as const,
-      syncVersion: 0,
-    }));
-    const existingCloud = await listPlans(`users/${userId}`);
-    // Preserve cloud plans and upload local guest plans as archived
-    for (const gp of archivedGuestPlans) {
-      if (existingCloud.length < 20) {
-        await enqueuePlanUpsertSync(userId, gp);
-      }
-    }
-    await clearWorkspace('guest');
-    await deps.flush(userId);
-    return;
-  }
-
-  // keep_local: hydrate cloud first (to retain cloud profile syncVersion and archive prior cloud active plans), then overlay local guest active plan
-  await restoreCloudWorkspace(userId, snapshot.profile, snapshot.plans);
   const userScope = `users/${userId}` as const;
-  const activeGuestPlan =
-    guestPlans.find((p) => p.status === 'active') ?? guestPlans[0] ?? null;
+  const [expectedAccountRevision, expectedGuestRevision] = await Promise.all([
+    captureWorkspaceRevision(userScope),
+    captureWorkspaceRevision('guest'),
+  ]);
 
-  if (activeGuestPlan) {
-    const { plan: activated, prunedPlanIds } = await saveAndActivatePlan(userScope, {
-      ...activeGuestPlan,
-      syncVersion: 0,
-    });
-    const nextProfile = (await getProfile(userScope)) ?? {
-      scope: userScope,
-      schemaVersion: 1,
-      syncVersion: snapshot.profile?.sync_version ?? 0,
-      activePlanId: activated.id,
-      intake: guestProfile?.intake ?? activated.intake,
-      intakeDraft: guestProfile?.intakeDraft ?? activated.intake,
-      updatedAt: new Date().toISOString(),
-    };
-    await enqueuePlanActivationSync(userId, nextProfile, activated, prunedPlanIds);
-  } else if (guestProfile) {
-    await enqueueProfileSync(userId, {
-      ...guestProfile,
-      scope: userScope,
-      syncVersion: snapshot.profile?.sync_version ?? 0,
-    });
+  let cloudSnapshot: CloudWorkspaceSnapshot | undefined;
+  if (source === 'cloud') {
+    cloudSnapshot = await deps.fetchCloudSnapshot(userId);
+    if (cloudSnapshot.profile === null && cloudSnapshot.plans.length === 0) {
+      throw new CloudSnapshotError(
+        'partial',
+        'Your cloud backup was empty. Both your account and device plans were kept.'
+      );
+    }
   }
 
-  await clearWorkspace('guest');
-  await deps.flush(userId);
+  await applyGuestMergeTransaction({
+    userId,
+    choice,
+    source,
+    expectedAccountRevision,
+    expectedGuestRevision,
+    cloudSnapshot,
+  });
+
+  try {
+    await deps.flush(userId);
+  } catch {
+    // Durable merged copies, logs, preview, and pending outbox entries are already saved locally.
+  }
 }
 
 export async function countPendingOutboxItems(userId: string): Promise<number> {
@@ -378,8 +396,13 @@ export async function signOutWithGuard(
   return { signedOut: true };
 }
 
+export interface DeleteAccountSessionAuth {
+  accessToken: string;
+  userId: string | null;
+}
+
 export interface DeleteAccountClientDeps {
-  getAccessToken: () => Promise<string | null>;
+  getSessionAuth: () => Promise<DeleteAccountSessionAuth | null>;
   fetchImpl: typeof fetch;
   signOutLocal: () => Promise<void>;
   clearUserWorkspace: (uid: string) => Promise<void>;
@@ -393,10 +416,15 @@ export async function deleteAccountPermanently(
 ): Promise<{ deleted: true } | { deleted: false; errorCode: string; message: string }> {
   const client = getSupabaseClient();
   const deps: DeleteAccountClientDeps = {
-    getAccessToken: async () => {
+    getSessionAuth: async () => {
       if (!client) return null;
       const { data } = await client.auth.getSession();
-      return data.session?.access_token ?? null;
+      const accessToken = data.session?.access_token;
+      if (!accessToken) return null;
+      return {
+        accessToken,
+        userId: data.session?.user?.id ?? null,
+      };
     },
     fetchImpl: (input, init) => fetch(input, init),
     signOutLocal: async () => {
@@ -410,8 +438,8 @@ export async function deleteAccountPermanently(
     ...customDeps,
   };
 
-  const token = await deps.getAccessToken();
-  if (!token || !deps.supabaseUrl) {
+  const sessionAuth = await deps.getSessionAuth();
+  if (!sessionAuth?.accessToken || !deps.supabaseUrl) {
     return {
       deleted: false,
       errorCode: 'unauthorized',
@@ -419,24 +447,55 @@ export async function deleteAccountPermanently(
     };
   }
 
+  if (!userId || !sessionAuth.userId || sessionAuth.userId !== userId) {
+    return {
+      deleted: false,
+      errorCode: 'account_mismatch',
+      message: 'Signed-in account changed. Please verify your password again before deleting your account.',
+    };
+  }
+
   const resp = await deps.fetchImpl(`${deps.supabaseUrl}/functions/v1/delete-account`, {
     method: 'POST',
     headers: {
-      Authorization: `Bearer ${token}`,
+      Authorization: `Bearer ${sessionAuth.accessToken}`,
       apikey: deps.anonKey,
     },
   });
 
-  const payload = (await resp.json().catch(() => ({}))) as Record<string, unknown>;
+  let parsed: unknown = null;
+  let jsonValid = false;
+  try {
+    parsed = await resp.json();
+    jsonValid = true;
+  } catch {
+    jsonValid = false;
+  }
+  const payload =
+    jsonValid && parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+
   if (!resp.ok) {
     return {
       deleted: false,
-      errorCode: String(payload.error_code ?? 'delete_failed'),
-      message: String(payload.message ?? `Account deletion failed (HTTP ${resp.status}).`),
+      errorCode: String(payload?.error_code ?? 'delete_failed'),
+      message: String(payload?.message ?? `Account deletion failed (HTTP ${resp.status}).`),
+    };
+  }
+
+  if (!payload || payload.deleted !== true) {
+    return {
+      deleted: false,
+      errorCode: 'unconfirmed_deletion',
+      message: 'Account deletion could not be confirmed. Your local data and session were kept.',
     };
   }
 
   await deps.clearUserWorkspace(userId);
-  await deps.signOutLocal();
+  const postDeleteSession = await deps.getSessionAuth();
+  if (postDeleteSession?.userId === userId) {
+    await deps.signOutLocal();
+  }
   return { deleted: true };
 }

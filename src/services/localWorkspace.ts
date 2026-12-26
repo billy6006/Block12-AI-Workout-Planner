@@ -1,11 +1,14 @@
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import {
+  BlueprintSchema,
+  IntakeSchema,
+  validateBlueprintInvariants,
   SCHEMA_VERSION,
   type Blueprint,
   type DisplayUnits,
   type Intake,
 } from '@block12/plan-schema';
-import type { PlanDocument, PlanOrigin } from '../plans/planDocument.ts';
+import { PlanDocumentSchema, type PlanDocument, type PlanOrigin } from '../plans/planDocument.ts';
 
 export const DB_NAME = 'block12_workspace';
 export const DB_VERSION = 2;
@@ -161,7 +164,6 @@ function getWorkspaceDb(): Promise<IDBPDatabase<Block12DBSchema>> {
   return dbPromise;
 }
 
-/** Closes any cached IndexedDB connection cleanly (used by test teardown). */
 export async function closeWorkspaceDb(): Promise<void> {
   if (!dbPromise) return;
   const db = await dbPromise;
@@ -169,7 +171,6 @@ export async function closeWorkspaceDb(): Promise<void> {
   dbPromise = null;
 }
 
-/** Deletes the workspace IndexedDB database cleanly (used by test teardown). */
 export async function deleteWorkspaceDb(): Promise<void> {
   await closeWorkspaceDb();
   await new Promise<void>((resolve, reject) => {
@@ -330,14 +331,16 @@ export async function saveConfirmedIntake(
 export async function listPlans(scope: WorkspaceScope): Promise<StoredPlanRecord[]> {
   const db = await getWorkspaceDb();
   const records = await db.getAllFromIndex('plans', 'by_scope', scope);
-  return records.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
+  return records
+    .filter((plan) => PlanDocumentSchema.shape.weeks.safeParse(plan.weeks).success)
+    .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt));
 }
 
-/** Saves and activates a new plan, archives prior active plans, updates profile, and enforces the 20-plan cap. */
 export async function saveAndActivatePlan(
   scope: WorkspaceScope,
   plan: PlanDocument
 ): Promise<{ plan: StoredPlanRecord; prunedPlanIds: string[] }> {
+  PlanDocumentSchema.shape.weeks.parse(plan.weeks);
   const db = await getWorkspaceDb();
   const tx = db.transaction(['profiles', 'plans'], 'readwrite');
   const profilesStore = tx.objectStore('profiles');
@@ -412,7 +415,9 @@ export async function getPendingPreview(
   scope: WorkspaceScope
 ): Promise<PendingPreviewRecord | undefined> {
   const db = await getWorkspaceDb();
-  return db.get('pending_preview', scope);
+  const preview = await db.get('pending_preview', scope);
+  if (!preview || !BlueprintSchema.safeParse(preview.blueprint).success) return undefined;
+  return validateBlueprintInvariants(preview.blueprint, preview.intake).ok ? preview : undefined;
 }
 
 export async function setPendingPreview(record: PendingPreviewRecord): Promise<void> {
@@ -541,8 +546,9 @@ export async function saveExerciseLog(record: ExerciseLogRecord): Promise<void> 
 
 export async function exportFreeBackupJson(scope: WorkspaceScope): Promise<string> {
   const profile = await getProfile(scope);
-  const plans = await listPlans(scope);
   const db = await getWorkspaceDb();
+  // Backups include every stored record, even those the app cannot display.
+  const plans = await db.getAllFromIndex('plans', 'by_scope', scope);
   const exerciseLogs = await db.getAllFromIndex('exercise_logs', 'by_scope', scope);
   return JSON.stringify(
     {
@@ -568,7 +574,6 @@ export async function requestPersistentStorage(): Promise<boolean> {
   return false;
 }
 
-/** Promotes local guest data into users/${userId} inside a single IndexedDB transaction. */
 export async function promoteGuestToUser(
   userId: string,
   options?: { forceOverwrite?: boolean }
@@ -576,7 +581,7 @@ export async function promoteGuestToUser(
   const targetScope: WorkspaceScope = `users/${userId}`;
   const db = await getWorkspaceDb();
   const tx = db.transaction(
-    ['profiles', 'plans', 'pending_preview', 'meta', 'exercise_logs'],
+    ['profiles', 'plans', 'pending_preview', 'meta', 'exercise_logs', 'outbox'],
     'readwrite'
   );
 
@@ -585,26 +590,53 @@ export async function promoteGuestToUser(
   const previewStore = tx.objectStore('pending_preview');
   const metaStore = tx.objectStore('meta');
   const logsStore = tx.objectStore('exercise_logs');
+  const outboxStore = tx.objectStore('outbox');
 
-  const guestProfile = await profilesStore.get('guest');
-  const guestPlans = await plansStore.index('by_scope').getAll('guest');
-  const guestPreview = await previewStore.get('guest');
-  const guestLogs = await logsStore.index('by_scope').getAll('guest');
+  const [
+    guestProfile,
+    guestPlans,
+    guestPreview,
+    guestLogs,
+    guestOutbox,
+    existingUserProfile,
+    existingUserPlans,
+    existingUserPreview,
+    existingUserLogs,
+    existingUserOutbox,
+  ] = await Promise.all([
+    profilesStore.get('guest'),
+    plansStore.index('by_scope').getAll('guest'),
+    previewStore.get('guest'),
+    logsStore.index('by_scope').getAll('guest'),
+    outboxStore.index('by_scope').getAll('guest'),
+    profilesStore.get(targetScope),
+    plansStore.index('by_scope').getAll(targetScope),
+    previewStore.get(targetScope),
+    logsStore.index('by_scope').getAll(targetScope),
+    outboxStore.index('by_scope').getAll(targetScope),
+  ]);
+
+  const hasProfileData = (p: ProfileRecord | undefined) =>
+    Boolean(p?.intake || p?.intakeDraft || p?.activePlanId || p?.programStartDate);
 
   const hasGuestData =
-    Boolean(guestProfile?.intake) ||
+    hasProfileData(guestProfile) ||
     guestPlans.length > 0 ||
     Boolean(guestPreview) ||
-    guestLogs.length > 0;
+    guestLogs.length > 0 ||
+    guestOutbox.some((row) => row.status === 'pending');
   if (!hasGuestData) {
     await metaStore.put({ scope: targetScope, promotion_complete: true });
     await tx.done;
     return { promoted: false };
   }
 
-  const existingUserProfile = await profilesStore.get(targetScope);
-  const existingUserPlans = await plansStore.index('by_scope').getAll(targetScope);
-  const hasUserData = Boolean(existingUserProfile?.intake) || existingUserPlans.length > 0;
+  const hasUserData =
+    hasProfileData(existingUserProfile) ||
+    existingUserPlans.length > 0 ||
+    Boolean(existingUserPreview) ||
+    existingUserLogs.length > 0 ||
+    existingUserOutbox.some((row) => row.status === 'pending');
 
   if (hasUserData && options?.forceOverwrite !== true) {
     await tx.done;
@@ -641,13 +673,446 @@ export async function promoteGuestToUser(
   return { promoted: true };
 }
 
+export async function applyGuestMergeTransaction(params: {
+  userId: string;
+  choice: 'keep_cloud' | 'keep_local';
+  source: 'cloud' | 'local_account';
+  expectedAccountRevision: WorkspaceRevisionSnapshot;
+  expectedGuestRevision: WorkspaceRevisionSnapshot;
+  cloudSnapshot?: { profile: CloudProfileRow | null; plans: CloudPlanRow[] };
+}): Promise<{ merged: boolean }> {
+  const {
+    userId,
+    choice,
+    source,
+    expectedAccountRevision,
+    expectedGuestRevision,
+    cloudSnapshot,
+  } = params;
+
+  let validatedCloud: { profile: CloudProfileRow | null; plans: PlanDocument[] } | null = null;
+  if (source === 'cloud') {
+    if (!cloudSnapshot) {
+      throw new CloudRestoreValidationError(
+        'Your cloud backup is incomplete. Both your account and device plans were kept.'
+      );
+    }
+    validatedCloud = validateAndNormalizeCloudSnapshot(
+      cloudSnapshot.profile,
+      cloudSnapshot.plans
+    );
+    if (validatedCloud.profile === null && validatedCloud.plans.length === 0) {
+      throw new CloudRestoreValidationError(
+        'Your cloud backup was empty. Both your account and device plans were kept.'
+      );
+    }
+  }
+
+  const targetScope: WorkspaceScope = `users/${userId}`;
+  const db = await getWorkspaceDb();
+  const tx = db.transaction(
+    ['profiles', 'plans', 'pending_preview', 'meta', 'exercise_logs', 'outbox'],
+    'readwrite'
+  );
+
+  try {
+    const profilesStore = tx.objectStore('profiles');
+    const plansStore = tx.objectStore('plans');
+    const previewStore = tx.objectStore('pending_preview');
+    const metaStore = tx.objectStore('meta');
+    const logsStore = tx.objectStore('exercise_logs');
+    const outboxStore = tx.objectStore('outbox');
+
+    const [
+      guestProfile,
+      guestPlans,
+      guestPreview,
+      guestLogs,
+      guestOutbox,
+      accountProfile,
+      accountPlans,
+      accountPreview,
+      accountOutbox,
+    ] = await Promise.all([
+      profilesStore.get('guest'),
+      plansStore.index('by_scope').getAll('guest'),
+      previewStore.get('guest'),
+      logsStore.index('by_scope').getAll('guest'),
+      outboxStore.index('by_scope').getAll('guest'),
+      profilesStore.get(targetScope),
+      plansStore.index('by_scope').getAll(targetScope),
+      previewStore.get(targetScope),
+      outboxStore.index('by_scope').getAll(targetScope),
+    ]);
+
+    const currentAccountRevision = buildRevisionSnapshot(
+      accountProfile,
+      accountPlans,
+      accountOutbox,
+      accountPreview
+    );
+    const currentGuestRevision = buildRevisionSnapshot(
+      guestProfile,
+      guestPlans,
+      guestOutbox,
+      guestPreview
+    );
+    if (
+      !revisionsEqual(currentAccountRevision, expectedAccountRevision) ||
+      !revisionsEqual(currentGuestRevision, expectedGuestRevision)
+    ) {
+      throw new CloudRestoreBlockedError(
+        'concurrent_local_edit',
+        'Your account or device data changed while merging. Merge was canceled so your recent changes were kept.'
+      );
+    }
+
+    const hasProfileData = (p: ProfileRecord | undefined) =>
+      Boolean(p?.intake || p?.intakeDraft || p?.activePlanId || p?.programStartDate);
+    const hasGuestData =
+      hasProfileData(guestProfile) ||
+      guestPlans.length > 0 ||
+      Boolean(guestPreview) ||
+      guestLogs.length > 0 ||
+      guestOutbox.some((row) => row.status === 'pending');
+    if (!hasGuestData) {
+      await tx.done;
+      return { merged: false };
+    }
+
+    if (source === 'cloud' && accountOutbox.some((row) => row.status === 'pending')) {
+      throw new CloudRestoreBlockedError(
+        'pending_local_changes',
+        'You have unsaved account changes. Sync or review them before merging; both workspaces were kept.'
+      );
+    }
+
+    if (source === 'cloud' && validatedCloud) {
+      const cloudPlanIds = new Set(validatedCloud.plans.map((p) => p.id));
+      if (accountPlans.some((p) => !cloudPlanIds.has(p.id))) {
+        throw new Error(
+          'Your account has plans on this device that are not in your cloud backup. Sync or review them before merging; both workspaces were kept.'
+        );
+      }
+    }
+
+    if (
+      guestPreview &&
+      accountPreview &&
+      JSON.stringify({ ...guestPreview, scope: targetScope }) !== JSON.stringify(accountPreview)
+    ) {
+      throw new Error(
+        'Both workspaces have an unsaved plan preview. Activate or discard one preview first; both workspaces were kept.'
+      );
+    }
+
+    const baseProfile: ProfileRecord | undefined =
+      source === 'cloud' && validatedCloud?.profile
+        ? {
+            scope: targetScope,
+            schemaVersion: SCHEMA_VERSION,
+            syncVersion: validatedCloud.profile.sync_version,
+            activePlanId: validatedCloud.profile.active_plan_id,
+            intake: (validatedCloud.profile.profile_data?.intake as Intake | undefined),
+            intakeDraft: (validatedCloud.profile.profile_data?.intakeDraft as
+              | Partial<Intake>
+              | undefined),
+            programStartDate:
+              typeof validatedCloud.profile.profile_data?.programStartDate === 'string'
+                ? validatedCloud.profile.profile_data.programStartDate
+                : accountProfile?.programStartDate,
+            lastSelectedPlanId:
+              typeof validatedCloud.profile.profile_data?.lastSelectedPlanId === 'string'
+                ? validatedCloud.profile.profile_data.lastSelectedPlanId
+                : accountProfile?.lastSelectedPlanId,
+            lastSelectedWeek:
+              typeof validatedCloud.profile.profile_data?.lastSelectedWeek === 'number'
+                ? validatedCloud.profile.profile_data.lastSelectedWeek
+                : accountProfile?.lastSelectedWeek,
+            lastSelectedDay:
+              typeof validatedCloud.profile.profile_data?.lastSelectedDay === 'number'
+                ? validatedCloud.profile.profile_data.lastSelectedDay
+                : accountProfile?.lastSelectedDay,
+            updatedAt: validatedCloud.profile.updated_at,
+          }
+        : accountProfile;
+
+    const hasUnconfirmedDraft = (p: ProfileRecord | undefined) =>
+      Boolean(
+        p?.intakeDraft && JSON.stringify(p.intakeDraft) !== JSON.stringify(p.intake ?? null)
+      );
+
+    // Check unconfirmed drafts across local account, cloud base profile, and guest.
+    const uniqueDrafts = new Map<string, Partial<Intake>>();
+    for (const candidate of [accountProfile, baseProfile, guestProfile]) {
+      if (hasUnconfirmedDraft(candidate) && candidate?.intakeDraft) {
+        uniqueDrafts.set(JSON.stringify(candidate.intakeDraft), candidate.intakeDraft);
+      }
+    }
+    if (uniqueDrafts.size > 1) {
+      throw new Error(
+        'Both workspaces have different unfinished setup drafts. Finish or discard one draft first; both workspaces were kept.'
+      );
+    }
+    const uniqueDraft =
+      uniqueDrafts.size === 1 ? uniqueDrafts.values().next().value : undefined;
+    const baseHadUniqueDraft = Boolean(
+      uniqueDraft &&
+        hasUnconfirmedDraft(baseProfile) &&
+        JSON.stringify(baseProfile?.intakeDraft) === JSON.stringify(uniqueDraft)
+    );
+
+    const basePlans: StoredPlanRecord[] =
+      source === 'cloud' && validatedCloud
+        ? validatedCloud.plans.map((p) => ({ ...p, scope: targetScope }))
+        : accountPlans;
+
+    const basePlanIds = new Set(basePlans.map((p) => p.id));
+    const netNewGuestPlans = guestPlans.filter((p) => !basePlanIds.has(p.id));
+    if (basePlans.length + netNewGuestPlans.length > MAX_PLANS_PER_SCOPE) {
+      throw new Error(
+        `Merging would exceed the ${MAX_PLANS_PER_SCOPE}-plan limit. Delete an archived plan first; both workspaces were kept.`
+      );
+    }
+
+    const now = new Date().toISOString();
+    const enqueueInTx = async (
+      opType: OutboxEntry['opType'],
+      payload: Record<string, unknown>
+    ) => {
+      await outboxStore.add({
+        scope: targetScope,
+        opType,
+        payload,
+        status: 'pending',
+        attempts: 0,
+        nextRetryAt: null,
+        createdAt: now,
+      });
+    };
+
+    if (source === 'cloud') {
+      await profilesStore.delete(targetScope);
+      for (const oldPlan of accountPlans) {
+        await plansStore.delete([targetScope, oldPlan.id]);
+      }
+      if (baseProfile) {
+        await profilesStore.put(
+          uniqueDraft ? { ...baseProfile, intakeDraft: uniqueDraft } : baseProfile
+        );
+      }
+      for (const cp of basePlans) {
+        await plansStore.put(cp);
+      }
+    }
+
+    for (const log of guestLogs) {
+      await logsStore.put({ ...log, scope: targetScope });
+    }
+
+    if (guestPreview && !accountPreview) {
+      await previewStore.put({ ...guestPreview, scope: targetScope });
+    }
+
+    const preservedDraft =
+      uniqueDraft ?? baseProfile?.intakeDraft ?? guestProfile?.intakeDraft;
+
+    if (choice === 'keep_cloud') {
+      for (const gp of netNewGuestPlans) {
+        const archived: StoredPlanRecord = {
+          ...gp,
+          scope: targetScope,
+          status: 'archived',
+          syncVersion: 0,
+        };
+        await plansStore.put(archived);
+        await enqueueInTx('upsert_plan', {
+          planId: archived.id,
+          origin: archived.origin,
+          status: archived.status,
+          schemaVersion: archived.schemaVersion,
+          planData: archived,
+        });
+      }
+      if (!baseProfile && guestProfile) {
+        const nextProfile: ProfileRecord = {
+          ...guestProfile,
+          scope: targetScope,
+          syncVersion: 0,
+          updatedAt: now,
+        };
+        await profilesStore.put(nextProfile);
+        await enqueueInTx('upsert_profile', {
+          activePlanId: nextProfile.activePlanId,
+          profileData: {
+            schemaVersion: nextProfile.schemaVersion,
+            intake: nextProfile.intake,
+            intakeDraft: nextProfile.intakeDraft,
+            programStartDate: nextProfile.programStartDate,
+          },
+        });
+      } else if (baseProfile && uniqueDraft && !baseHadUniqueDraft) {
+        const nextProfile: ProfileRecord = {
+          ...baseProfile,
+          intakeDraft: uniqueDraft,
+          updatedAt: now,
+        };
+        await profilesStore.put(nextProfile);
+        await enqueueInTx('upsert_profile', {
+          activePlanId: nextProfile.activePlanId,
+          profileData: {
+            schemaVersion: nextProfile.schemaVersion,
+            intake: nextProfile.intake,
+            intakeDraft: nextProfile.intakeDraft,
+            programStartDate: nextProfile.programStartDate,
+          },
+        });
+      }
+    } else {
+      const preferredGuest =
+        guestPlans.find((p) => p.status === 'active') ?? guestPlans[0] ?? null;
+
+      if (preferredGuest) {
+        for (const bp of basePlans) {
+          if (bp.status === 'active' && bp.id !== preferredGuest.id) {
+            await plansStore.put({ ...bp, status: 'archived', updatedAt: now });
+          }
+        }
+
+        const existingSame = basePlans.find((p) => p.id === preferredGuest.id);
+        const activeDoc: StoredPlanRecord = {
+          ...preferredGuest,
+          scope: targetScope,
+          status: 'active',
+          syncVersion: existingSame?.syncVersion ?? 0,
+          updatedAt: now,
+        };
+        await plansStore.put(activeDoc);
+
+        for (const gp of netNewGuestPlans) {
+          if (gp.id === preferredGuest.id) continue;
+          const archived: StoredPlanRecord = {
+            ...gp,
+            scope: targetScope,
+            status: 'archived',
+            syncVersion: 0,
+          };
+          await plansStore.put(archived);
+          await enqueueInTx('upsert_plan', {
+            planId: archived.id,
+            origin: archived.origin,
+            status: archived.status,
+            schemaVersion: archived.schemaVersion,
+            planData: archived,
+          });
+        }
+
+        const nextProfile: ProfileRecord = {
+          scope: targetScope,
+          schemaVersion: SCHEMA_VERSION,
+          syncVersion: baseProfile?.syncVersion ?? 0,
+          activePlanId: activeDoc.id,
+          intake: guestProfile?.intake ?? baseProfile?.intake ?? activeDoc.intake,
+          intakeDraft: preservedDraft ?? activeDoc.intake,
+          programStartDate: baseProfile?.programStartDate ?? guestProfile?.programStartDate,
+          lastSelectedPlanId: activeDoc.id,
+          lastSelectedWeek: 1,
+          lastSelectedDay: 1,
+          updatedAt: now,
+        };
+        await profilesStore.put(nextProfile);
+        await enqueueInTx('activate_plan', {
+          planId: activeDoc.id,
+          origin: activeDoc.origin,
+          schemaVersion: activeDoc.schemaVersion,
+          planData: activeDoc,
+          profileData: {
+            schemaVersion: nextProfile.schemaVersion,
+            intake: nextProfile.intake,
+            intakeDraft: nextProfile.intakeDraft,
+            programStartDate: nextProfile.programStartDate,
+          },
+          prunedPlanIds: [],
+        });
+      } else if (guestProfile) {
+        const nextProfile: ProfileRecord = {
+          ...(baseProfile ?? {
+            scope: targetScope,
+            schemaVersion: SCHEMA_VERSION,
+            syncVersion: 0,
+            activePlanId: null,
+            updatedAt: now,
+          }),
+          intake: guestProfile.intake ?? baseProfile?.intake,
+          intakeDraft: preservedDraft,
+          updatedAt: now,
+        };
+        await profilesStore.put(nextProfile);
+        await enqueueInTx('upsert_profile', {
+          activePlanId: nextProfile.activePlanId,
+          profileData: {
+            schemaVersion: nextProfile.schemaVersion,
+            intake: nextProfile.intake,
+            intakeDraft: nextProfile.intakeDraft,
+            programStartDate: nextProfile.programStartDate,
+          },
+        });
+      }
+    }
+
+    // Clear guest inside the exact same committing transaction so no guest data is lost on abort.
+    await profilesStore.delete('guest');
+    for (const gp of guestPlans) {
+      await plansStore.delete(['guest', gp.id]);
+    }
+    await previewStore.delete('guest');
+    for (const log of guestLogs) {
+      await logsStore.delete(['guest', log.planId, log.weekNumber, log.exerciseId]);
+    }
+    for (const row of guestOutbox) {
+      if (row.id !== undefined) {
+        await outboxStore.delete(row.id);
+      }
+    }
+
+    await metaStore.put({ scope: targetScope, promotion_complete: true });
+    await tx.done;
+    return { merged: true };
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      // Transaction may already be aborted or finished.
+    }
+    await tx.done.catch(() => undefined);
+    throw err;
+  }
+}
+
 export async function hasWorkspaceData(scope: WorkspaceScope): Promise<boolean> {
-  const [profile, plans, preview] = await Promise.all([
-    getProfile(scope),
-    listPlans(scope),
-    getPendingPreview(scope),
+  const db = await getWorkspaceDb();
+  const tx = db.transaction(
+    ['profiles', 'plans', 'pending_preview', 'exercise_logs', 'outbox'],
+    'readonly'
+  );
+  const [profile, plans, preview, logs, outboxRows] = await Promise.all([
+    tx.objectStore('profiles').get(scope),
+    tx.objectStore('plans').index('by_scope').getAll(scope),
+    tx.objectStore('pending_preview').get(scope),
+    tx.objectStore('exercise_logs').index('by_scope').getAll(scope),
+    tx.objectStore('outbox').index('by_scope').getAll(scope),
   ]);
-  return Boolean(profile?.intake || plans.length > 0 || preview);
+  await tx.done;
+  return Boolean(
+    profile?.intake ||
+      profile?.intakeDraft ||
+      profile?.activePlanId ||
+      profile?.programStartDate ||
+      plans.length > 0 ||
+      preview ||
+      logs.length > 0 ||
+      outboxRows.some((row) => row.status === 'pending')
+  );
 }
 
 export interface CloudProfileRow {
@@ -669,42 +1134,296 @@ export interface CloudPlanRow {
   updated_at: string;
 }
 
-/** Replaces local profile/plans and pending outbox for users/${userId} from authoritative cloud rows. */
+export class CloudRestoreValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CloudRestoreValidationError';
+  }
+}
+
+export type CloudRestoreBlockedReason =
+  | 'empty_cloud_snapshot'
+  | 'pending_local_changes'
+  | 'concurrent_local_edit';
+
+export class CloudRestoreBlockedError extends Error {
+  readonly reason: CloudRestoreBlockedReason;
+
+  constructor(reason: CloudRestoreBlockedReason, message: string) {
+    super(message);
+    this.name = 'CloudRestoreBlockedError';
+    this.reason = reason;
+  }
+}
+
+export interface WorkspaceRevisionSnapshot {
+  profileFingerprint: string | null;
+  planFingerprints: string[];
+  pendingOutboxIds: number[];
+  previewFingerprint: string | null;
+}
+
+export interface RestoreCloudWorkspaceOptions {
+  confirmDestructiveOverwrite?: boolean;
+  expectedRevision?: WorkspaceRevisionSnapshot;
+}
+
+function buildRevisionSnapshot(
+  profile: ProfileRecord | undefined,
+  plans: StoredPlanRecord[],
+  outboxRows: OutboxEntry[],
+  preview?: PendingPreviewRecord | undefined
+): WorkspaceRevisionSnapshot {
+  return {
+    profileFingerprint: profile ? JSON.stringify(profile) : null,
+    planFingerprints: plans.map((p) => JSON.stringify(p)).sort(),
+    pendingOutboxIds: outboxRows
+      .filter((r) => r.status === 'pending' && r.id !== undefined)
+      .map((r) => r.id as number)
+      .sort((a, b) => a - b),
+    previewFingerprint: preview ? JSON.stringify(preview) : null,
+  };
+}
+
+export function revisionsEqual(a: WorkspaceRevisionSnapshot, b: WorkspaceRevisionSnapshot): boolean {
+  if (a.profileFingerprint !== b.profileFingerprint) return false;
+  if (a.previewFingerprint !== b.previewFingerprint) return false;
+  if (a.planFingerprints.length !== b.planFingerprints.length) return false;
+  if (a.pendingOutboxIds.length !== b.pendingOutboxIds.length) return false;
+  for (let i = 0; i < a.planFingerprints.length; i++) {
+    if (a.planFingerprints[i] !== b.planFingerprints[i]) return false;
+  }
+  for (let i = 0; i < a.pendingOutboxIds.length; i++) {
+    if (a.pendingOutboxIds[i] !== b.pendingOutboxIds[i]) return false;
+  }
+  return true;
+}
+
+export function fingerprintCloudSnapshot(
+  cloudProfile: CloudProfileRow | null,
+  cloudPlans: CloudPlanRow[]
+): string {
+  const normalized = validateAndNormalizeCloudSnapshot(cloudProfile, cloudPlans);
+  const sortedPlans = [...normalized.plans].sort((a, b) => a.id.localeCompare(b.id));
+  return JSON.stringify({ profile: normalized.profile, plans: sortedPlans });
+}
+
+export async function captureWorkspaceRevision(
+  scope: WorkspaceScope
+): Promise<WorkspaceRevisionSnapshot> {
+  const db = await getWorkspaceDb();
+  const tx = db.transaction(['profiles', 'plans', 'outbox', 'pending_preview'], 'readonly');
+  const [profile, plans, outboxRows, preview] = await Promise.all([
+    tx.objectStore('profiles').get(scope),
+    tx.objectStore('plans').index('by_scope').getAll(scope),
+    tx.objectStore('outbox').index('by_scope').getAll(scope),
+    tx.objectStore('pending_preview').get(scope),
+  ]);
+  await tx.done;
+  return buildRevisionSnapshot(profile, plans, outboxRows, preview);
+}
+
+export function validateAndNormalizeCloudSnapshot(
+  cloudProfile: CloudProfileRow | null,
+  cloudPlans: CloudPlanRow[]
+): { profile: CloudProfileRow | null; plans: PlanDocument[] } {
+  if (!Array.isArray(cloudPlans)) {
+    throw new CloudRestoreValidationError(
+      'Your cloud backup is incomplete. Your local plans were kept.'
+    );
+  }
+
+  if (cloudProfile !== null) {
+    if (
+      typeof cloudProfile !== 'object' ||
+      !Number.isInteger(cloudProfile.sync_version) ||
+      cloudProfile.sync_version < 0 ||
+      typeof cloudProfile.updated_at !== 'string' ||
+      !cloudProfile.updated_at ||
+      !(
+        cloudProfile.active_plan_id === null ||
+        (typeof cloudProfile.active_plan_id === 'string' &&
+          cloudProfile.active_plan_id.length > 0)
+      ) ||
+      !cloudProfile.profile_data ||
+      typeof cloudProfile.profile_data !== 'object' ||
+      Array.isArray(cloudProfile.profile_data)
+    ) {
+      throw new CloudRestoreValidationError(
+        'Your cloud backup profile is incomplete. Your local plans were kept.'
+      );
+    }
+    if (cloudProfile.profile_data.intake !== undefined) {
+      const intakeCheck = IntakeSchema.safeParse(cloudProfile.profile_data.intake);
+      if (!intakeCheck.success) {
+        throw new CloudRestoreValidationError(
+          'Your cloud backup profile contains invalid settings. Your local plans were kept.'
+        );
+      }
+    }
+  }
+
+  const seenIds = new Set<string>();
+  const validatedPlans: PlanDocument[] = [];
+  for (const row of cloudPlans) {
+    if (
+      !row ||
+      typeof row !== 'object' ||
+      typeof row.id !== 'string' ||
+      !row.id ||
+      !row.plan_data ||
+      typeof row.plan_data !== 'object' ||
+      Array.isArray(row.plan_data)
+    ) {
+      throw new CloudRestoreValidationError(
+        'Your cloud backup contains an incomplete plan. Your local plans were kept.'
+      );
+    }
+    if (seenIds.has(row.id)) {
+      throw new CloudRestoreValidationError(
+        'Your cloud backup contains duplicate plans. Your local plans were kept.'
+      );
+    }
+    seenIds.add(row.id);
+
+    const pdata = row.plan_data;
+    const candidate = {
+      ...pdata,
+      id: row.id,
+      origin: row.origin,
+      status: row.status,
+      syncVersion: row.sync_version,
+      schemaVersion: row.schema_version,
+      createdAt: typeof pdata.createdAt === 'string' ? pdata.createdAt : row.created_at,
+      updatedAt: typeof pdata.updatedAt === 'string' ? pdata.updatedAt : row.updated_at,
+    };
+    const parsed = PlanDocumentSchema.safeParse(candidate);
+    if (!parsed.success) {
+      throw new CloudRestoreValidationError(
+        'A cloud plan did not pass four-week validation. Your local plans were kept.'
+      );
+    }
+    validatedPlans.push(parsed.data);
+  }
+
+  if (cloudProfile === null && validatedPlans.length > 0) {
+    throw new CloudRestoreValidationError(
+      'Your cloud backup is missing profile details. Your local plans were kept.'
+    );
+  }
+
+  const activePlans = validatedPlans.filter((p) => p.status === 'active');
+  if (activePlans.length > 1) {
+    throw new CloudRestoreValidationError(
+      'Your cloud backup lists more than one active plan. Your local plans were kept.'
+    );
+  }
+
+  if (cloudProfile?.active_plan_id) {
+    const matched = validatedPlans.find((p) => p.id === cloudProfile.active_plan_id);
+    if (!matched) {
+      throw new CloudRestoreValidationError(
+        'Your cloud backup refers to an active plan that is missing. Your local plans were kept.'
+      );
+    }
+    if (matched.status !== 'active') {
+      throw new CloudRestoreValidationError(
+        'Your cloud backup active plan is not marked active. Your local plans were kept.'
+      );
+    }
+  } else if (cloudProfile && activePlans.length > 0) {
+    throw new CloudRestoreValidationError(
+      'Your cloud backup is missing its active plan selection. Your local plans were kept.'
+    );
+  }
+
+  return { profile: cloudProfile, plans: validatedPlans };
+}
+
 export async function restoreCloudWorkspace(
   userId: string,
   cloudProfile: CloudProfileRow | null,
-  cloudPlans: CloudPlanRow[]
+  cloudPlans: CloudPlanRow[],
+  options?: RestoreCloudWorkspaceOptions
 ): Promise<void> {
+  const { profile: validProfile, plans: validPlans } = validateAndNormalizeCloudSnapshot(
+    cloudProfile,
+    cloudPlans
+  );
+
   const scope: WorkspaceScope = `users/${userId}`;
   const db = await getWorkspaceDb();
-  const tx = db.transaction(['profiles', 'plans', 'outbox', 'meta'], 'readwrite');
+  const tx = db.transaction(
+    ['profiles', 'plans', 'outbox', 'meta', 'pending_preview'],
+    'readwrite'
+  );
   const profilesStore = tx.objectStore('profiles');
   const plansStore = tx.objectStore('plans');
   const outboxStore = tx.objectStore('outbox');
   const metaStore = tx.objectStore('meta');
+  const previewStore = tx.objectStore('pending_preview');
 
-  const existingProfile = await profilesStore.get(scope);
+  const [existingProfile, existingPlans, outboxRows, existingPreview] = await Promise.all([
+    profilesStore.get(scope),
+    plansStore.index('by_scope').getAll(scope),
+    outboxStore.index('by_scope').getAll(scope),
+    previewStore.get(scope),
+  ]);
+
+  const currentRevision = buildRevisionSnapshot(
+    existingProfile,
+    existingPlans,
+    outboxRows,
+    existingPreview
+  );
+  if (options?.expectedRevision && !revisionsEqual(currentRevision, options.expectedRevision)) {
+    throw new CloudRestoreBlockedError(
+      'concurrent_local_edit',
+      'Your local data changed while checking the cloud backup. Restore was canceled so your recent changes were kept.'
+    );
+  }
+
+  const pendingOutboxRows = outboxRows.filter((row) => row.status === 'pending');
+  const hasExistingLocalData = Boolean(existingProfile || existingPlans.length > 0);
+  const isEmptyCloudSnapshot = validProfile === null && validPlans.length === 0;
+
+  if (
+    isEmptyCloudSnapshot &&
+    (hasExistingLocalData || pendingOutboxRows.length > 0) &&
+    options?.confirmDestructiveOverwrite !== true
+  ) {
+    throw new CloudRestoreBlockedError(
+      'empty_cloud_snapshot',
+      'Your cloud backup is empty. Confirm to replace your local plans and settings (workout logs will be kept).'
+    );
+  }
+
+  if (pendingOutboxRows.length > 0 && options?.confirmDestructiveOverwrite !== true) {
+    throw new CloudRestoreBlockedError(
+      'pending_local_changes',
+      'You have unsaved local changes. Confirm to replace them with your cloud backup (workout logs will be kept).'
+    );
+  }
+
   await profilesStore.delete(scope);
 
-  const existingPlans = await plansStore.index('by_scope').getAll(scope);
   for (const oldPlan of existingPlans) {
     await plansStore.delete([scope, oldPlan.id]);
   }
 
-  const outboxRows = await outboxStore.index('by_scope').getAll(scope);
-  for (const row of outboxRows) {
-    if (row.status === 'pending' && row.id !== undefined) {
+  for (const row of pendingOutboxRows) {
+    if (row.id !== undefined) {
       await outboxStore.delete(row.id);
     }
   }
 
-  if (cloudProfile) {
-    const pdata = cloudProfile.profile_data ?? {};
+  if (validProfile) {
+    const pdata = validProfile.profile_data ?? {};
     const nextProfile: ProfileRecord = {
       scope,
       schemaVersion: SCHEMA_VERSION,
-      syncVersion: cloudProfile.sync_version,
-      activePlanId: cloudProfile.active_plan_id,
+      syncVersion: validProfile.sync_version,
+      activePlanId: validProfile.active_plan_id,
       intake: pdata.intake as Intake | undefined,
       intakeDraft: pdata.intakeDraft as Partial<Intake> | undefined,
       programStartDate:
@@ -723,25 +1442,13 @@ export async function restoreCloudWorkspace(
         typeof pdata.lastSelectedDay === 'number'
           ? pdata.lastSelectedDay
           : existingProfile?.lastSelectedDay,
-      updatedAt: cloudProfile.updated_at,
+      updatedAt: validProfile.updated_at,
     };
     await profilesStore.put(nextProfile);
   }
 
-  for (const row of cloudPlans) {
-    const pdata = row.plan_data as unknown as PlanDocument;
-    const storedPlan: StoredPlanRecord = {
-      ...pdata,
-      id: row.id,
-      origin: row.origin,
-      status: row.status,
-      syncVersion: row.sync_version,
-      schemaVersion: row.schema_version as typeof SCHEMA_VERSION,
-      createdAt: pdata.createdAt ?? row.created_at,
-      updatedAt: pdata.updatedAt ?? row.updated_at,
-      scope,
-    };
-    await plansStore.put(storedPlan);
+  for (const plan of validPlans) {
+    await plansStore.put({ ...plan, scope });
   }
 
   await metaStore.put({ scope, promotion_complete: true });

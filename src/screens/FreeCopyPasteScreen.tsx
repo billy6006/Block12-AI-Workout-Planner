@@ -18,6 +18,7 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
 }) => {
   const { profile, activePlan, tierStatus, stagePreviewBlueprint, navigate } = useAppStore();
   const intake = profile?.intake;
+  const phoneBeta = import.meta.env.MODE === 'phone-beta';
 
   const [pastedText, setPastedText] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -148,28 +149,33 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
           Create your workout plan
         </h1>
         <p className="text-sm text-[#a8a59e]">
-          Copy and paste into any free AI chatbot, or generate in one tap with Pro
+          {phoneBeta
+            ? 'Copy your prompt into an AI chatbot, then paste its reply here.'
+            : 'Copy and paste into any free AI chatbot, or generate in one tap with Pro'}
         </p>
       </header>
 
-      <div className="space-y-2">
-        <button
-          type="button"
-          onClick={() => (onUseProClick ? onUseProClick() : navigate('/pro'))}
-          className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
-        >
-          Open One-Tap AI Generation (Pro)
-        </button>
-        <p className="text-center text-xs text-[#a8a59e]">
-          Up to 3 AI plans/month + Cloud Backup
-        </p>
-      </div>
-
-      <div className="flex items-center gap-3 text-xs text-[#78756e]">
-        <span className="h-px flex-1 bg-white/[0.06]" />
-        <span>Or use Free Copy-Paste</span>
-        <span className="h-px flex-1 bg-white/[0.06]" />
-      </div>
+      {!phoneBeta && (
+        <>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => (onUseProClick ? onUseProClick() : navigate('/pro'))}
+              className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
+            >
+              Open One-Tap AI Generation (Pro)
+            </button>
+            <p className="text-center text-xs text-[#a8a59e]">
+              Up to 3 AI plans/month + Cloud Backup
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs text-[#78756e]">
+            <span className="h-px flex-1 bg-white/[0.06]" />
+            <span>Or use Free Copy-Paste</span>
+            <span className="h-px flex-1 bg-white/[0.06]" />
+          </div>
+        </>
+      )}
 
       <ol className="surface-card divide-y divide-white/[0.06] overflow-hidden rounded-[14px] text-[13px] text-[#a8a59e]">
         <li className="flex gap-3 px-4 py-3">
