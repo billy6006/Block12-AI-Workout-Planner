@@ -92,7 +92,6 @@ export function normalizeBlueprintJsonSchema(): Record<string, unknown> {
   return transformSchemaNode(raw, defs) as Record<string, unknown>;
 }
 
-/** Validates 4-week phase contiguity, weekly session counts, and duration calibration bounds. */
 export function validateBlueprintInvariants(
   blueprint: Blueprint,
   intake: Intake

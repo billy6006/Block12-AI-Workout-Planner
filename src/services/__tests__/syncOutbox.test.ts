@@ -5,16 +5,21 @@ import {
   getProfile,
   listOutbox,
   listPlans,
+  listScopeExerciseLogs,
   saveAndActivatePlan,
   saveConfirmedIntake,
+  saveExerciseLog,
 } from '../localWorkspace.ts';
 import {
+  CloudSnapshotError,
   computeRetryDelayMs,
   enqueuePlanActivationSync,
   enqueuePlanDeleteSync,
   enqueuePlanUpsertSync,
   enqueueProfileSync,
+  fetchCloudWorkspaceSnapshot,
   flushOutbox,
+  type CloudSnapshotClient,
 } from '../syncOutbox.ts';
 
 const sampleIntake = {
@@ -146,7 +151,6 @@ describe('syncOutbox ordered synchronization & error classes', () => {
     const prof = await saveConfirmedIntake(scope, sampleIntake);
     const cloudPlan = makePlan();
 
-    // 1. stale_version triggers restoreCloudWorkspace
     await enqueueProfileSync(uid, prof);
     const staleRes = await flushOutbox(uid, {
       callRpc: async () => ({
@@ -175,21 +179,21 @@ describe('syncOutbox ordered synchronization & error classes', () => {
         ],
       }),
     });
-    expect(staleRes).toEqual({ state: 'restored_from_cloud' });
-    expect((await getProfile(scope))?.syncVersion).toBe(4);
-    expect((await listOutbox(scope)).length).toBe(0);
+    expect(staleRes.state).toBe('pending_sync');
+    // Individual pending profile edit is preserved (not silently overwritten on stale_version)
+    expect((await listOutbox(scope)).filter((e) => e.status === 'pending')).toHaveLength(1);
+    const futureNow = Date.now() + 300_000;
 
-    // 2. 401 pauses non-destructively
-    await enqueueProfileSync(uid, prof);
     const authRes = await flushOutbox(uid, {
+      nowMs: () => futureNow,
       callRpc: async () => ({ data: null, error: { message: 'jwt expired', status: 401 }, status: 401 }),
     });
     expect(authRes).toEqual({ state: 'paused_needs_reauth' });
 
-    // 3. pro_lapsed triggers reconcileSubscription once and succeeds if reconcile restores active
     const recSpy = vi.fn().mockResolvedValue({ status: 'active', cached: false });
     let callCount = 0;
     const recovered = await flushOutbox(uid, {
+      nowMs: () => futureNow,
       callRpc: async () => {
         callCount += 1;
         if (callCount === 1) return { data: { status: 'pro_lapsed' }, error: null, status: 200 };
@@ -200,7 +204,6 @@ describe('syncOutbox ordered synchronization & error classes', () => {
     expect(recSpy).toHaveBeenCalledTimes(1);
     expect(recovered).toEqual({ state: 'backed_up' });
 
-    // 4. pro_lapsed when still expired returns paused_pro_lapsed
     await enqueueProfileSync(uid, prof);
     const lapsed = await flushOutbox(uid, {
       callRpc: async () => ({ data: { status: 'pro_lapsed' }, error: null, status: 200 }),
@@ -208,7 +211,6 @@ describe('syncOutbox ordered synchronization & error classes', () => {
     });
     expect(lapsed).toEqual({ state: 'paused_pro_lapsed' });
 
-    // 5. 4xx moves entry to dead_letter and continues
     const dlRes = await flushOutbox(uid, {
       callRpc: async () => ({ data: null, error: { message: 'bad payload', status: 422 }, status: 422 }),
     });
@@ -216,7 +218,6 @@ describe('syncOutbox ordered synchronization & error classes', () => {
     const entries = await listOutbox(scope);
     expect(entries[0]?.status).toBe('dead_letter');
 
-    // 6. Network drop schedules backoff and pauses remaining pass
     await enqueueProfileSync(uid, prof);
     const netRes = await flushOutbox(uid, {
       callRpc: async () => {
@@ -227,13 +228,11 @@ describe('syncOutbox ordered synchronization & error classes', () => {
     });
     expect(netRes.state).toBe('pending_sync');
 
-    // 7. Future nextRetryAt skips dispatch until retry window arrives
     const skipRes = await flushOutbox(uid, {
       nowMs: () => 1_000_100,
     });
     expect(skipRes.state).toBe('pending_sync');
 
-    // 8. HTTP 500 error & default unconfigured client fallback return pending_sync
     const err500Res = await flushOutbox(uid, {
       nowMs: () => 2_000_000,
       callRpc: async () => ({ data: null, error: { message: 'db down', status: 500 }, status: 500 }),
@@ -243,14 +242,12 @@ describe('syncOutbox ordered synchronization & error classes', () => {
     const defaultOfflineRes = await flushOutbox(uid, { nowMs: () => 3_000_000 });
     expect(defaultOfflineRes.state).toBe('pending_sync');
 
-    // 9. Unexpected response shape marks pending_sync
     const weirdRes = await flushOutbox(uid, {
       nowMs: () => 4_000_000,
       callRpc: async () => ({ data: { status: 'mystery' }, error: null, status: 200 }),
     });
     expect(weirdRes.state).toBe('pending_sync');
 
-    // 10. HTTP 403 where reconcile throws -> paused_pro_lapsed
     const err403Res = await flushOutbox(uid, {
       nowMs: () => 5_000_000,
       callRpc: async () => ({ data: null, error: { message: 'forbidden', status: 403 }, status: 403 }),
@@ -260,7 +257,370 @@ describe('syncOutbox ordered synchronization & error classes', () => {
     });
     expect(err403Res).toEqual({ state: 'paused_pro_lapsed' });
 
-    // 11. Empty outbox returns backed_up
     expect(await flushOutbox('empty-user')).toEqual({ state: 'backed_up' });
+  });
+});
+
+function makeFakeSnapshotClient(handlers: {
+  profile: () => Promise<{ data: unknown; error: { message?: string; code?: string; status?: number } | null; status?: number }>;
+  plans: () => Promise<{ data: unknown; error: { message?: string; code?: string; status?: number } | null; status?: number }>;
+}): CloudSnapshotClient {
+  return {
+    from: (table) => ({
+      select: () => ({
+        eq: () => {
+          if (table === 'user_profiles') {
+            return {
+              maybeSingle: () => handlers.profile(),
+              then: (onfulfilled, onrejected) => handlers.profile().then(onfulfilled, onrejected),
+            };
+          }
+          return {
+            maybeSingle: () => handlers.plans(),
+            then: (onfulfilled, onrejected) => handlers.plans().then(onfulfilled, onrejected),
+          };
+        },
+      }),
+    }),
+  };
+}
+
+describe('HC-02: fail-closed cloud snapshot retrieval & stale_version preservation', () => {
+  it('returns an empty snapshot only when both queries legitimately succeed empty', async () => {
+    const client = makeFakeSnapshotClient({
+      profile: async () => ({ data: null, error: null, status: 200 }),
+      plans: async () => ({ data: [], error: null, status: 200 }),
+    });
+    expect(await fetchCloudWorkspaceSnapshot('u-empty', client)).toEqual({
+      profile: null,
+      plans: [],
+    });
+  });
+
+  it('distinguishes offline, network, permission, auth, database, and partial failures', async () => {
+    await expect(fetchCloudWorkspaceSnapshot('u-off', null)).rejects.toMatchObject({
+      name: 'CloudSnapshotError',
+      kind: 'offline',
+    });
+
+    const netClient = makeFakeSnapshotClient({
+      profile: async () => {
+        throw new TypeError('Failed to fetch');
+      },
+      plans: async () => ({ data: [], error: null, status: 200 }),
+    });
+    await expect(fetchCloudWorkspaceSnapshot('u-net', netClient)).rejects.toMatchObject({
+      kind: 'network',
+    });
+
+    const permClient = makeFakeSnapshotClient({
+      profile: async () => ({ data: null, error: { message: 'forbidden', code: '42501' }, status: 403 }),
+      plans: async () => ({ data: [], error: null, status: 200 }),
+    });
+    await expect(fetchCloudWorkspaceSnapshot('u-perm', permClient)).rejects.toMatchObject({
+      kind: 'permission',
+      httpStatus: 403,
+    });
+
+    const authClient = makeFakeSnapshotClient({
+      profile: async () => ({ data: null, error: { message: 'jwt expired', code: 'PGRST301' }, status: 401 }),
+      plans: async () => ({ data: [], error: null, status: 200 }),
+    });
+    await expect(fetchCloudWorkspaceSnapshot('u-auth', authClient)).rejects.toMatchObject({
+      kind: 'auth',
+      httpStatus: 401,
+    });
+
+    const dbBothClient = makeFakeSnapshotClient({
+      profile: async () => ({ data: null, error: { message: 'db down' }, status: 500 }),
+      plans: async () => ({ data: null, error: { message: 'db down' }, status: 500 }),
+    });
+    await expect(fetchCloudWorkspaceSnapshot('u-db', dbBothClient)).rejects.toMatchObject({
+      kind: 'database',
+      httpStatus: 500,
+    });
+
+    const partialErrorClient = makeFakeSnapshotClient({
+      profile: async () => ({ data: null, error: null, status: 200 }),
+      plans: async () => ({ data: null, error: { message: 'timeout' }, status: 504 }),
+    });
+    await expect(fetchCloudWorkspaceSnapshot('u-part-err', partialErrorClient)).rejects.toMatchObject({
+      kind: 'partial',
+    });
+
+    const nullPlansClient = makeFakeSnapshotClient({
+      profile: async () => ({ data: null, error: null, status: 200 }),
+      plans: async () => ({ data: null, error: null, status: 200 }),
+    });
+    await expect(fetchCloudWorkspaceSnapshot('u-null-plans', nullPlansClient)).rejects.toMatchObject({
+      kind: 'partial',
+    });
+
+    const danglingActiveClient = makeFakeSnapshotClient({
+      profile: async () => ({
+        data: {
+          active_plan_id: 'plan-missing',
+          sync_version: 2,
+          profile_data: {},
+          updated_at: new Date().toISOString(),
+        },
+        error: null,
+        status: 200,
+      }),
+      plans: async () => ({ data: [], error: null, status: 200 }),
+    });
+    await expect(fetchCloudWorkspaceSnapshot('u-dangling', danglingActiveClient)).rejects.toMatchObject({
+      kind: 'partial',
+    });
+
+    // Scenario 2: nonempty plans with archived/mismatched active_plan_id
+    const validPlan = makePlan();
+    const archivedActiveMismatch = makeFakeSnapshotClient({
+      profile: async () => ({
+        data: {
+          active_plan_id: validPlan.id,
+          sync_version: 2,
+          profile_data: {},
+          updated_at: new Date().toISOString(),
+        },
+        error: null,
+        status: 200,
+      }),
+      plans: async () => ({
+        data: [
+          {
+            id: validPlan.id,
+            origin: 'pro_ai',
+            status: 'archived',
+            sync_version: 2,
+            schema_version: SCHEMA_VERSION,
+            plan_data: validPlan as unknown as Record<string, unknown>,
+            created_at: validPlan.createdAt,
+            updated_at: validPlan.updatedAt,
+          },
+        ],
+        error: null,
+        status: 200,
+      }),
+    });
+    await expect(
+      fetchCloudWorkspaceSnapshot('u-archived-active', archivedActiveMismatch)
+    ).rejects.toMatchObject({ kind: 'partial' });
+
+    // Scenario 3: malformed plan_data rejected by full four-week schema check
+    const malformedPlanClient = makeFakeSnapshotClient({
+      profile: async () => ({
+        data: {
+          active_plan_id: validPlan.id,
+          sync_version: 2,
+          profile_data: {},
+          updated_at: new Date().toISOString(),
+        },
+        error: null,
+        status: 200,
+      }),
+      plans: async () => ({
+        data: [
+          {
+            id: validPlan.id,
+            origin: 'pro_ai',
+            status: 'active',
+            sync_version: 2,
+            schema_version: SCHEMA_VERSION,
+            plan_data: { programName: 'Incomplete Plan' },
+            created_at: validPlan.createdAt,
+            updated_at: validPlan.updatedAt,
+          },
+        ],
+        error: null,
+        status: 200,
+      }),
+    });
+    await expect(
+      fetchCloudWorkspaceSnapshot('u-malformed-plan', malformedPlanClient)
+    ).rejects.toMatchObject({ kind: 'partial' });
+  });
+
+  it('Scenario 4: protects single pending profile and plan edits during stale_version recovery', async () => {
+    const uidProfile = 'u-hc02-single-prof';
+    const scopeProfile = `users/${uidProfile}` as const;
+    const { plan: localPlan } = await saveAndActivatePlan(scopeProfile, makePlan());
+    const prof = await saveConfirmedIntake(scopeProfile, { ...sampleIntake, weightKg: 91 });
+    await saveExerciseLog({
+      scope: scopeProfile,
+      planId: localPlan.id,
+      weekNumber: 1,
+      exerciseId: localPlan.weeks[0].sessions[0].exercises[0].exerciseId,
+      sets: [{ setNumber: 1, weight: '185', reps: '5' }],
+      updatedAt: new Date().toISOString(),
+    });
+    await enqueueProfileSync(uidProfile, prof);
+
+    const validCloudPlan = makePlan();
+    const validSnapshot = {
+      profile: {
+        active_plan_id: validCloudPlan.id,
+        sync_version: 10,
+        profile_data: { intake: { ...sampleIntake, weightKg: 70 } },
+        updated_at: new Date().toISOString(),
+      },
+      plans: [
+        {
+          id: validCloudPlan.id,
+          origin: 'pro_ai' as const,
+          status: 'active' as const,
+          sync_version: 10,
+          schema_version: SCHEMA_VERSION,
+          plan_data: validCloudPlan as unknown as Record<string, unknown>,
+          created_at: validCloudPlan.createdAt,
+          updated_at: validCloudPlan.updatedAt,
+        },
+      ],
+    };
+
+    const staleProfileOut = await flushOutbox(uidProfile, {
+      callRpc: async () => ({
+        data: { status: 'stale_version', server_sync_version: 10 },
+        error: null,
+        status: 200,
+      }),
+      fetchCloudSnapshot: async () => validSnapshot,
+      nowMs: () => 1_000_000,
+    });
+
+    expect(staleProfileOut.state).toBe('pending_sync');
+    expect((await getProfile(scopeProfile))?.intake?.weightKg).toBe(91);
+    expect((await listPlans(scopeProfile))[0]?.id).toBe(localPlan.id);
+    expect(await listScopeExerciseLogs(scopeProfile)).toHaveLength(1);
+    const profOutbox = await listOutbox(scopeProfile);
+    expect(profOutbox).toHaveLength(1);
+    expect(profOutbox[0]?.lastErrorCode).toBe('stale_version_conflict');
+
+    // Single pending upsert_plan edit targeting a cloud-tracked plan ID
+    const uidPlan = 'u-hc02-single-plan';
+    const scopePlan = `users/${uidPlan}` as const;
+    const editedPlan = { ...validCloudPlan, programName: 'Edited Offline Plan', syncVersion: 2 };
+    await saveConfirmedIntake(scopePlan, sampleIntake);
+    await saveAndActivatePlan(scopePlan, editedPlan);
+    await enqueuePlanUpsertSync(uidPlan, { ...editedPlan, scope: scopePlan });
+
+    const stalePlanOut = await flushOutbox(uidPlan, {
+      callRpc: async () => ({
+        data: { status: 'stale_version', server_sync_version: 10 },
+        error: null,
+        status: 200,
+      }),
+      fetchCloudSnapshot: async () => validSnapshot,
+      nowMs: () => 1_000_000,
+    });
+
+    expect(stalePlanOut.state).toBe('pending_sync');
+    expect((await listPlans(scopePlan))[0]?.programName).toBe('Edited Offline Plan');
+    const planOutbox = await listOutbox(scopePlan);
+    expect(planOutbox).toHaveLength(1);
+    expect(planOutbox[0]?.lastErrorCode).toBe('stale_version_conflict');
+  });
+
+  it('preserves local plans, profile, exercise logs, and outbox when stale_version recovery fails or has pending work', async () => {
+    const uid = 'u-hc02-stale';
+    const scope = `users/${uid}` as const;
+    const prof = await saveConfirmedIntake(scope, sampleIntake);
+    const { plan: localPlan } = await saveAndActivatePlan(scope, makePlan());
+    await saveExerciseLog({
+      scope,
+      planId: localPlan.id,
+      weekNumber: 1,
+      exerciseId: localPlan.weeks[0].sessions[0].exercises[0].exerciseId,
+      sets: [{ setNumber: 1, weight: '135', reps: '10' }],
+      updatedAt: new Date().toISOString(),
+    });
+    await enqueueProfileSync(uid, prof);
+
+    const staleRpc = async () => ({
+      data: { status: 'stale_version', server_sync_version: 9 },
+      error: null,
+      status: 200,
+    });
+
+    // Network failure on snapshot
+    const netOut = await flushOutbox(uid, {
+      callRpc: staleRpc,
+      fetchCloudSnapshot: async () => {
+        throw new CloudSnapshotError('network', 'offline');
+      },
+      nowMs: () => 1_000_000,
+    });
+    expect(netOut.state).toBe('pending_sync');
+    expect((await listPlans(scope))[0]?.id).toBe(localPlan.id);
+    expect((await getProfile(scope))?.intake?.weightKg).toBe(80);
+    expect(await listScopeExerciseLogs(scope)).toHaveLength(1);
+    expect((await listOutbox(scope)).filter((e) => e.status === 'pending')).toHaveLength(1);
+
+    // Permission failure on snapshot
+    const permOut = await flushOutbox(uid, {
+      callRpc: staleRpc,
+      fetchCloudSnapshot: async () => {
+        throw new CloudSnapshotError('permission', 'forbidden', 403);
+      },
+      nowMs: () => 2_000_000,
+    });
+    expect(permOut).toEqual({ state: 'paused_pro_lapsed' });
+    expect((await listPlans(scope))[0]?.id).toBe(localPlan.id);
+    expect(await listScopeExerciseLogs(scope)).toHaveLength(1);
+
+    // Auth failure on snapshot
+    const authOut = await flushOutbox(uid, {
+      callRpc: staleRpc,
+      fetchCloudSnapshot: async () => {
+        throw new CloudSnapshotError('auth', 'jwt expired', 401);
+      },
+      nowMs: () => 3_000_000,
+    });
+    expect(authOut).toEqual({ state: 'paused_needs_reauth' });
+    expect((await listPlans(scope))[0]?.id).toBe(localPlan.id);
+
+    // Empty snapshot on stale_version must NOT wipe local workspace
+    const emptyOut = await flushOutbox(uid, {
+      callRpc: staleRpc,
+      fetchCloudSnapshot: async () => ({ profile: null, plans: [] }),
+      nowMs: () => 4_000_000,
+    });
+    expect(emptyOut.state).toBe('pending_sync');
+    expect((await listPlans(scope))[0]?.id).toBe(localPlan.id);
+    expect(await listScopeExerciseLogs(scope)).toHaveLength(1);
+    expect((await listOutbox(scope)).filter((e) => e.status === 'pending')).toHaveLength(1);
+
+    // Unsynced local plan (syncVersion === 0 not in cloud) + extra pending item
+    // must NOT be silently discarded on stale_version
+    const cloudPlan = makePlan();
+    await enqueuePlanUpsertSync(uid, localPlan);
+    const conflictOut = await flushOutbox(uid, {
+      callRpc: staleRpc,
+      fetchCloudSnapshot: async () => ({
+        profile: {
+          active_plan_id: cloudPlan.id,
+          sync_version: 9,
+          profile_data: { intake: sampleIntake },
+          updated_at: new Date().toISOString(),
+        },
+        plans: [
+          {
+            id: cloudPlan.id,
+            origin: 'pro_ai',
+            status: 'active',
+            sync_version: 9,
+            schema_version: SCHEMA_VERSION,
+            plan_data: cloudPlan as unknown as Record<string, unknown>,
+            created_at: cloudPlan.createdAt,
+            updated_at: cloudPlan.updatedAt,
+          },
+        ],
+      }),
+      nowMs: () => 5_000_000,
+    });
+    expect(conflictOut.state).toBe('pending_sync');
+    expect((await listPlans(scope))[0]?.id).toBe(localPlan.id);
+    expect(await listScopeExerciseLogs(scope)).toHaveLength(1);
+    expect((await listOutbox(scope)).filter((e) => e.status === 'pending')).toHaveLength(2);
   });
 });

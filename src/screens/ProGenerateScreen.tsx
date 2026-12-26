@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   generateProPlan,
   isGenerationInProgress,
+  observeActiveGeneration,
   resetInFlightGeneration,
 } from '../services/proGenerationService.ts';
 import {
@@ -40,14 +41,21 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (mode !== 'pro' || !userId || !isGenerationInProgress(userId)) return;
+    if (mode !== 'pro') return;
+    if (!userId) {
+      setBusy(false);
+      return;
+    }
+    const activePromise = observeActiveGeneration(userId);
+    if (!activePromise) {
+      setBusy(false);
+      return;
+    }
     let active = true;
     setBusy(true);
-    const joinActive = async () => {
-      try {
-        if (!profile?.intake) return;
-        const outcome = await generateProPlan(userId, profile.intake);
-        if (!active) return;
+    void activePromise
+      .then(async (outcome) => {
+        if (!active || !outcome) return;
         setLastRequestId(outcome.requestId);
         if (outcome.ok) {
           await hydrateUserPreview();
@@ -60,15 +68,14 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
             requestId: outcome.requestId,
           });
         }
-      } finally {
+      })
+      .finally(() => {
         if (active) setBusy(false);
-      }
-    };
-    void joinActive();
+      });
     return () => {
       active = false;
     };
-  }, [hydrateUserPreview, mode, navigate, profile?.intake, refreshProStatus, setLastRequestId, userId]);
+  }, [hydrateUserPreview, mode, navigate, refreshProStatus, setLastRequestId, userId]);
 
   useEffect(() => {
     if (mode !== 'success') return;

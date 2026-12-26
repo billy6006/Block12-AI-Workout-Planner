@@ -17,10 +17,7 @@ const KNOWN_ROUTES = new Set([
   '/plan',
   '/stats',
   '/settings',
-  '/auth',
-  '/pro',
-  '/pro/success',
-  '/delete-account',
+  ...(import.meta.env.MODE === 'phone-beta' ? [] : ['/auth', '/pro', '/pro/success', '/delete-account']),
 ]);
 
 export const App: React.FC = () => {
@@ -32,7 +29,7 @@ export const App: React.FC = () => {
     }
   }, [ready, currentPath, navigate]);
 
-  if (!ready) {
+  if (!ready || !KNOWN_ROUTES.has(currentPath)) {
     return (
       <main className="mx-auto flex min-h-screen max-w-md items-center justify-center px-4 text-[#a8a59e]">
         <p className="text-sm font-medium">Loading your workspace...</p>

@@ -1,4 +1,7 @@
 import {
+  captureWorkspaceRevision,
+  CloudRestoreBlockedError,
+  CloudRestoreValidationError,
   deleteOutboxEntry,
   enqueueOutbox,
   getProfile,
@@ -7,6 +10,7 @@ import {
   restoreCloudWorkspace,
   updateOutboxEntry,
   updateSyncedVersions,
+  validateAndNormalizeCloudSnapshot,
   type CloudPlanRow,
   type CloudProfileRow,
   type OutboxEntry,
@@ -27,15 +31,152 @@ export type FlushOutcome =
   | { state: 'paused_needs_reauth' }
   | { state: 'paused_pro_lapsed' };
 
+export interface CloudWorkspaceSnapshot {
+  profile: CloudProfileRow | null;
+  plans: CloudPlanRow[];
+}
+
+export class CloudSnapshotError extends Error {
+  readonly kind: 'offline' | 'network' | 'auth' | 'permission' | 'partial' | 'database';
+  readonly httpStatus?: number;
+
+  constructor(
+    kind: CloudSnapshotError['kind'],
+    message: string,
+    httpStatus?: number
+  ) {
+    super(message);
+    this.name = 'CloudSnapshotError';
+    this.kind = kind;
+    this.httpStatus = httpStatus;
+  }
+}
+
+interface CloudQueryError {
+  message?: string;
+  code?: string;
+  status?: number;
+}
+
+interface CloudQueryResult {
+  data: unknown;
+  error: CloudQueryError | null;
+  status?: number;
+}
+
+export interface CloudSnapshotClient {
+  from: (table: 'user_profiles' | 'plans') => {
+    select: (columns: string) => {
+      eq: (column: string, value: string) => {
+        maybeSingle: () => PromiseLike<CloudQueryResult>;
+      } & PromiseLike<CloudQueryResult>;
+    };
+  };
+}
+
+function classifyQueryError(
+  err: CloudQueryError,
+  status?: number
+): 'auth' | 'permission' | 'database' {
+  const code = err.code ?? '';
+  const httpStatus = status ?? err.status;
+  if (httpStatus === 401 || code === 'PGRST301') return 'auth';
+  if (httpStatus === 403 || code === '42501') return 'permission';
+  return 'database';
+}
+
+export async function fetchCloudWorkspaceSnapshot(
+  userId: string,
+  clientOverride?: CloudSnapshotClient | null
+): Promise<CloudWorkspaceSnapshot> {
+  const client =
+    clientOverride === undefined
+      ? (getSupabaseClient() as unknown as CloudSnapshotClient | null)
+      : clientOverride;
+  if (!client) {
+    throw new CloudSnapshotError('offline', 'Cloud client is not available.');
+  }
+
+  let profileRes: CloudQueryResult;
+  let plansRes: CloudQueryResult;
+  try {
+    [profileRes, plansRes] = await Promise.all([
+      client
+        .from('user_profiles')
+        .select('user_id, active_plan_id, sync_version, profile_data, updated_at')
+        .eq('user_id', userId)
+        .maybeSingle(),
+      client
+        .from('plans')
+        .select('id, origin, status, sync_version, schema_version, plan_data, created_at, updated_at')
+        .eq('user_id', userId),
+    ]);
+  } catch (err) {
+    throw new CloudSnapshotError(
+      'network',
+      err instanceof Error ? err.message : 'Network error reading cloud workspace.'
+    );
+  }
+
+  const profileError = profileRes.error;
+  const plansError = plansRes.error;
+  if (profileError || plansError) {
+    const profileKind = profileError ? classifyQueryError(profileError, profileRes.status) : null;
+    const plansKind = plansError ? classifyQueryError(plansError, plansRes.status) : null;
+    const errMessage =
+      profileError?.message ?? plansError?.message ?? 'Failed to read cloud workspace.';
+    const errStatus =
+      profileRes.status ??
+      profileError?.status ??
+      plansRes.status ??
+      plansError?.status;
+
+    if (profileKind === 'auth' || plansKind === 'auth') {
+      throw new CloudSnapshotError('auth', errMessage, 401);
+    }
+    if (profileKind === 'permission' || plansKind === 'permission') {
+      throw new CloudSnapshotError('permission', errMessage, 403);
+    }
+    if (Boolean(profileError) !== Boolean(plansError)) {
+      throw new CloudSnapshotError('partial', errMessage, errStatus);
+    }
+    throw new CloudSnapshotError('database', errMessage, errStatus);
+  }
+
+  const plansData = plansRes.data;
+  if (!Array.isArray(plansData)) {
+    throw new CloudSnapshotError('partial', 'Cloud plans response was incomplete.');
+  }
+
+  const profileData = profileRes.data;
+  if (profileData === undefined) {
+    throw new CloudSnapshotError('partial', 'Cloud profile response was incomplete.');
+  }
+
+  try {
+    validateAndNormalizeCloudSnapshot(
+      profileData as CloudProfileRow | null,
+      plansData as CloudPlanRow[]
+    );
+  } catch (err) {
+    if (err instanceof CloudRestoreValidationError) {
+      throw new CloudSnapshotError('partial', err.message);
+    }
+    throw err;
+  }
+
+  return {
+    profile: profileData as CloudProfileRow | null,
+    plans: plansData as CloudPlanRow[],
+  };
+}
+
 export interface SyncOutboxDeps {
   callRpc: (
     fn: string,
     args: Record<string, unknown>
   ) => Promise<{ data: unknown; error: { message?: string; status?: number } | null; status?: number }>;
-  fetchCloudSnapshot: (userId: string) => Promise<{
-    profile: CloudProfileRow | null;
-    plans: CloudPlanRow[];
-  }>;
+  fetchCloudSnapshot: (userId: string) => Promise<CloudWorkspaceSnapshot>;
   reconcile: () => Promise<ReconcileResult>;
   nowMs?: () => number;
   rng?: () => number;
@@ -157,24 +298,7 @@ function createDefaultSyncDeps(): SyncOutboxDeps {
         status: res.status,
       };
     },
-    fetchCloudSnapshot: async (userId) => {
-      if (!client) return { profile: null, plans: [] };
-      const [{ data: profileData }, { data: plansData }] = await Promise.all([
-        client
-          .from('user_profiles')
-          .select('user_id, active_plan_id, sync_version, profile_data, updated_at')
-          .eq('user_id', userId)
-          .maybeSingle(),
-        client
-          .from('plans')
-          .select('id, origin, status, sync_version, schema_version, plan_data, created_at, updated_at')
-          .eq('user_id', userId),
-      ]);
-      return {
-        profile: (profileData as CloudProfileRow | null) ?? null,
-        plans: ((plansData as CloudPlanRow[] | null) ?? []),
-      };
-    },
+    fetchCloudSnapshot: (userId) => fetchCloudWorkspaceSnapshot(userId),
     reconcile: () => reconcileSubscription(),
   };
 }
@@ -302,9 +426,53 @@ export async function flushOutbox(
     }
 
     if (result.data?.status === 'stale_version') {
-      const snapshot = await deps.fetchCloudSnapshot(userId);
-      await restoreCloudWorkspace(userId, snapshot.profile, snapshot.plans);
-      return { state: 'restored_from_cloud' };
+      const expectedRevision = await captureWorkspaceRevision(scope);
+      let snapshot: CloudWorkspaceSnapshot;
+      try {
+        snapshot = await deps.fetchCloudSnapshot(userId);
+      } catch (err) {
+        if (err instanceof CloudSnapshotError && err.kind === 'auth') {
+          return { state: 'paused_needs_reauth' };
+        }
+        if (err instanceof CloudSnapshotError && err.kind === 'permission') {
+          return { state: 'paused_pro_lapsed' };
+        }
+        const nextAttempt = entry.attempts + 1;
+        const nextRetryAt = new Date(
+          nowMs() + computeRetryDelayMs(nextAttempt, deps.rng)
+        ).toISOString();
+        await updateOutboxEntry({
+          ...entry,
+          attempts: nextAttempt,
+          nextRetryAt,
+          lastErrorCode: 'cloud_snapshot_failed',
+        });
+        return { state: 'pending_sync', nextRetryAt };
+      }
+
+      try {
+        await restoreCloudWorkspace(userId, snapshot.profile, snapshot.plans, {
+          expectedRevision,
+        });
+        return { state: 'restored_from_cloud' };
+      } catch (err) {
+        const lastErrorCode =
+          err instanceof CloudRestoreValidationError ||
+          (err instanceof CloudRestoreBlockedError && err.reason === 'empty_cloud_snapshot')
+            ? 'incomplete_cloud_snapshot'
+            : 'stale_version_conflict';
+        const nextAttempt = entry.attempts + 1;
+        const nextRetryAt = new Date(
+          nowMs() + computeRetryDelayMs(nextAttempt, deps.rng)
+        ).toISOString();
+        await updateOutboxEntry({
+          ...entry,
+          attempts: nextAttempt,
+          nextRetryAt,
+          lastErrorCode,
+        });
+        return { state: 'pending_sync', nextRetryAt };
+      }
     }
 
     if (result.httpStatus !== undefined && result.httpStatus >= 400 && result.httpStatus < 500) {
@@ -343,7 +511,6 @@ export async function flushOutbox(
       continue;
     }
 
-    // Unexpected response shape treated as retryable transient failure
     const nextAttempt = entry.attempts + 1;
     const nextRetryAt = new Date(
       nowMs() + computeRetryDelayMs(nextAttempt, deps.rng)

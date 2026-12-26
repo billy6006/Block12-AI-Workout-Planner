@@ -19,9 +19,12 @@ import {
   type ProQuotaStatus,
 } from '../services/authService.ts';
 import {
+  captureWorkspaceRevision,
+  CloudRestoreBlockedError,
   clearPendingPreview,
   clearWorkspace,
   deleteArchivedPlan,
+  fingerprintCloudSnapshot,
   getInFlightGeneration,
   getPendingPreview,
   getProfile,
@@ -29,6 +32,7 @@ import {
   listPlans,
   requestPersistentStorage,
   restoreCloudWorkspace,
+  revisionsEqual,
   saveAndActivatePlan,
   saveConfirmedIntake,
   saveDisplayUnits,
@@ -36,11 +40,10 @@ import {
   saveLastSelectedSession,
   saveProgramStartDate,
   setPendingPreview,
-  type CloudPlanRow,
-  type CloudProfileRow,
   type PendingPreviewRecord,
   type ProfileRecord,
   type StoredPlanRecord,
+  type WorkspaceRevisionSnapshot,
   type WorkspaceScope,
 } from '../services/localWorkspace.ts';
 import { replayInFlightIfPresent } from '../services/proGenerationService.ts';
@@ -50,9 +53,11 @@ import {
   isSupabaseConfigured,
 } from '../services/supabaseClient.ts';
 import {
+  CloudSnapshotError,
   enqueuePlanActivationSync,
   enqueuePlanDeleteSync,
   enqueueProfileSync,
+  fetchCloudWorkspaceSnapshot,
   flushOutbox,
   type FlushOutcome,
 } from '../services/syncOutbox.ts';
@@ -65,6 +70,25 @@ export type SyncBadgeState =
   | 'paused_pro_lapsed'
   | 'paused_needs_reauth';
 
+export type RestoreFromCloudResult =
+  | { status: 'restored' }
+  | {
+      status: 'needs_confirmation';
+      reason: 'empty_cloud_snapshot' | 'pending_local_changes';
+      message: string;
+      confirmationToken: string;
+    }
+  | {
+      status: 'blocked';
+      reason:
+        | 'concurrent_local_edit'
+        | 'not_signed_in'
+        | 'confirmation_invalid'
+        | 'in_progress';
+      message: string;
+    }
+  | { status: 'failed'; message: string };
+
 export interface AppStoreContextValue {
   ready: boolean;
   currentPath: string;
@@ -75,7 +99,7 @@ export interface AppStoreContextValue {
   userId: string | null;
   userEmail: string | null;
   quotaStatus: ProQuotaStatus | null;
-  mergeState: { cloudWeekNumber: number } | null;
+  mergeState: { cloudWeekNumber: number; source: 'cloud' | 'local_account' } | null;
   lastRequestId: string | null;
   setLastRequestId: (id: string | null) => void;
   profile: ProfileRecord | null;
@@ -105,14 +129,18 @@ export interface AppStoreContextValue {
     reconcile?: boolean;
   }) => Promise<PostSignInResolution | null>;
   resolveMerge: (choice: 'keep_cloud' | 'keep_local') => Promise<void>;
+  cancelMerge: () => void;
   hydrateUserPreview: () => Promise<void>;
   syncNow: () => Promise<FlushOutcome | null>;
-  restoreFromCloud: () => Promise<void>;
+  restoreFromCloud: (options?: {
+    confirmationToken?: string;
+  }) => Promise<RestoreFromCloudResult>;
+  cancelPendingRestore: () => void;
   handleSignOut: (options?: {
     force?: boolean;
     syncFirst?: boolean;
   }) => Promise<{ signedOut: boolean; pendingCount?: number }>;
-  onSignedOutReset: () => Promise<void>;
+  onSignedOutReset: (expectedUserId?: string) => Promise<void>;
 }
 
 const AppStoreContext = createContext<AppStoreContextValue | null>(null);
@@ -136,7 +164,10 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
   const [userId, setUserId] = useState<string | null>(null);
   const [userEmail, setUserEmail] = useState<string | null>(null);
   const [quotaStatus, setQuotaStatus] = useState<ProQuotaStatus | null>(null);
-  const [mergeState, setMergeState] = useState<{ cloudWeekNumber: number } | null>(null);
+  const [mergeState, setMergeState] = useState<{
+    cloudWeekNumber: number;
+    source: 'cloud' | 'local_account';
+  } | null>(null);
   const [lastRequestId, setLastRequestId] = useState<string | null>(null);
 
   const [profile, setProfile] = useState<ProfileRecord | null>(null);
@@ -146,8 +177,21 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const userIdRef = useRef<string | null>(null);
   const tierStatusRef = useRef<TierStatus>('free');
+  const pendingRestoreConfirmRef = useRef<{
+    token: string;
+    userId: string;
+    localRevision: WorkspaceRevisionSnapshot;
+    cloudFingerprint: string;
+    reason: 'empty_cloud_snapshot' | 'pending_local_changes';
+  } | null>(null);
+  const restoreInFlightRef = useRef(false);
+  const restoreEpochRef = useRef(0);
+  const authEpochRef = useRef(0);
+  const refreshSeqRef = useRef(0);
+  const activeScopeRef = useRef<WorkspaceScope>('guest');
   userIdRef.current = userId;
   tierStatusRef.current = tierStatus;
+  activeScopeRef.current = activeScope;
 
   const navigate = useCallback((path: string) => {
     const normalized = normalizeRoutePath(path);
@@ -157,45 +201,87 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     setCurrentPath(normalized);
   }, []);
 
-  const hydrateWorkspace = useCallback(async (scope: WorkspaceScope) => {
-    const [loadedProfile, loadedPlans, loadedPreview, loadedInFlight] =
-      await Promise.all([
-        getProfile(scope),
-        listPlans(scope),
-        getPendingPreview(scope),
-        getInFlightGeneration(scope),
-      ]);
+  const beginAccountTransition = useCallback(
+    (nextUser: { id: string; email?: string | null } | null) => {
+      authEpochRef.current += 1;
+      restoreEpochRef.current += 1;
+      pendingRestoreConfirmRef.current = null;
+      const nextUid = nextUser?.id ?? null;
+      const nextScope: WorkspaceScope = nextUid ? `users/${nextUid}` : 'guest';
+      userIdRef.current = nextUid;
+      activeScopeRef.current = nextScope;
+      tierStatusRef.current = 'free';
+      setUserId(nextUid);
+      setUserEmail(nextUser?.email ?? null);
+      setQuotaStatus(null);
+      setMergeState(null);
+      setTierStatus('free');
+      setActiveScope(nextScope);
+      setSyncBadgeState('local_only');
+      setProfile(null);
+      setPlans([]);
+      setPendingPreviewState(null);
+      return authEpochRef.current;
+    },
+    []
+  );
 
-    setProfile(loadedProfile ?? null);
-    setPlans(loadedPlans);
-    setPendingPreviewState(loadedPreview ?? null);
+  const hydrateWorkspace = useCallback(
+    async (scope: WorkspaceScope, expectedEpoch?: number) => {
+      const epoch = expectedEpoch ?? authEpochRef.current;
+      const [loadedProfile, loadedPlans, loadedPreview, loadedInFlight] =
+        await Promise.all([
+          getProfile(scope),
+          listPlans(scope),
+          getPendingPreview(scope),
+          getInFlightGeneration(scope),
+        ]);
 
-    return {
-      loadedProfile: loadedProfile ?? null,
-      loadedPlans,
-      loadedPreview: loadedPreview ?? null,
-      loadedInFlight: loadedInFlight ?? null,
-    };
-  }, []);
+      if (authEpochRef.current !== epoch) {
+        return {
+          loadedProfile: null,
+          loadedPlans: [],
+          loadedPreview: null,
+          loadedInFlight: null,
+        };
+      }
+
+      setProfile(loadedProfile ?? null);
+      setPlans(loadedPlans);
+      setPendingPreviewState(loadedPreview ?? null);
+
+      return {
+        loadedProfile: loadedProfile ?? null,
+        loadedPlans,
+        loadedPreview: loadedPreview ?? null,
+        loadedInFlight: loadedInFlight ?? null,
+      };
+    },
+    []
+  );
 
   const syncNow = useCallback(async (): Promise<FlushOutcome | null> => {
     const uid = userIdRef.current;
+    const epoch = authEpochRef.current;
     if (!uid || tierStatusRef.current !== 'pro_active') return null;
+    const isStale = () => authEpochRef.current !== epoch || userIdRef.current !== uid;
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       const pending = (await listOutbox(`users/${uid}`)).filter(
         (e) => e.status === 'pending'
       );
+      if (isStale()) return null;
       setSyncBadgeState(pending.length > 0 ? 'pending_sync' : 'backed_up');
       return { state: pending.length > 0 ? 'pending_sync' : 'backed_up' };
     }
 
     const outcome = await flushOutbox(uid);
+    if (isStale()) return null;
     if (outcome.state === 'restored_from_cloud') {
-      await hydrateWorkspace(`users/${uid}`);
-      setSyncBadgeState('backed_up');
+      await hydrateWorkspace(`users/${uid}`, epoch);
+      if (!isStale()) setSyncBadgeState('backed_up');
     } else if (outcome.state === 'backed_up') {
       setSyncBadgeState('backed_up');
-      await hydrateWorkspace(`users/${uid}`);
+      await hydrateWorkspace(`users/${uid}`, epoch);
     } else if (outcome.state === 'pending_sync') {
       setSyncBadgeState('pending_sync');
     } else if (outcome.state === 'paused_needs_reauth') {
@@ -213,31 +299,64 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     }): Promise<PostSignInResolution | null> => {
       const client = getSupabaseClient();
       if (!client) return null;
+      const seq = ++refreshSeqRef.current;
       const { data } = await client.auth.getSession();
+      if (refreshSeqRef.current !== seq) return null;
       const user = data.session?.user;
       if (!user) {
-        setUserId(null);
-        setUserEmail(null);
-        setTierStatus('free');
-        setActiveScope('guest');
-        setSyncBadgeState('local_only');
-        await hydrateWorkspace('guest');
+        if (userIdRef.current !== null) {
+          beginAccountTransition(null);
+        }
+        const epoch = authEpochRef.current;
+        await hydrateWorkspace('guest', epoch);
         return null;
       }
 
-      setUserId(user.id);
-      setUserEmail(user.email ?? null);
+      if (userIdRef.current !== user.id) {
+        beginAccountTransition(user);
+      } else {
+        setUserEmail(user.email ?? null);
+      }
+
+      const epoch = authEpochRef.current;
+      const isStale = () =>
+        authEpochRef.current !== epoch ||
+        userIdRef.current !== user.id ||
+        refreshSeqRef.current !== seq;
 
       if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        const userScope: WorkspaceScope = `users/${user.id}`;
+        const [uProfile, uPlans] = await Promise.all([
+          getProfile(userScope),
+          listPlans(userScope),
+        ]);
+        if (isStale()) return null;
+        if (uProfile || uPlans.length > 0) {
+          setTierStatus('pro_active');
+          tierStatusRef.current = 'pro_active';
+          setActiveScope(userScope);
+          activeScopeRef.current = userScope;
+          await hydrateWorkspace(userScope, epoch);
+          if (isStale()) return null;
+          const pending = (await listOutbox(userScope)).filter(
+            (e) => e.status === 'pending'
+          );
+          if (isStale()) return null;
+          setSyncBadgeState(pending.length > 0 ? 'pending_sync' : 'backed_up');
+        }
         return null;
       }
 
       const resolution = await resolvePostSignInWorkspace(user.id, options);
+      if (isStale()) return null;
       setQuotaStatus(resolution.quota);
 
       if (resolution.kind === 'needs_merge') {
         setTierStatus('pro_active');
-        setMergeState({ cloudWeekNumber: resolution.cloudWeekNumber });
+        setMergeState({
+          cloudWeekNumber: resolution.cloudWeekNumber,
+          source: resolution.source,
+        });
         navigate('/auth');
         return resolution;
       }
@@ -251,17 +370,22 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
       if (resolution.kind === 'ready') {
         const userScope: WorkspaceScope = `users/${user.id}`;
         setTierStatus('pro_active');
+        tierStatusRef.current = 'pro_active';
         setActiveScope(userScope);
-        await hydrateWorkspace(userScope);
+        activeScopeRef.current = userScope;
+        await hydrateWorkspace(userScope, epoch);
+        if (isStale()) return null;
         const pending = (await listOutbox(userScope)).filter(
           (e) => e.status === 'pending'
         );
+        if (isStale()) return null;
         if (pending.length > 0) {
           setSyncBadgeState('pending_sync');
           void flushOutbox(user.id).then((res) => {
+            if (authEpochRef.current !== epoch || userIdRef.current !== user.id) return;
             if (res.state === 'backed_up' || res.state === 'restored_from_cloud') {
               setSyncBadgeState('backed_up');
-              void hydrateWorkspace(userScope);
+              void hydrateWorkspace(userScope, epoch);
             }
           });
         } else {
@@ -269,87 +393,289 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         }
         if (landedOnAuth) {
           const updatedPlans = await listPlans(userScope);
+          if (isStale()) return null;
           navigate(updatedPlans.some((p) => p.status === 'active') ? '/plan' : '/intake');
         }
       } else if (resolution.kind === 'expired_pro') {
         setTierStatus('pro_canceled');
+        tierStatusRef.current = 'pro_canceled';
         setActiveScope('guest');
+        activeScopeRef.current = 'guest';
         setSyncBadgeState('paused_pro_lapsed');
-        await hydrateWorkspace('guest');
+        await hydrateWorkspace('guest', epoch);
+        if (isStale()) return null;
         if (landedOnAuth) {
           navigate('/plan');
         }
       } else {
         setTierStatus('pro_unpaid');
+        tierStatusRef.current = 'pro_unpaid';
         setActiveScope('guest');
+        activeScopeRef.current = 'guest';
         setSyncBadgeState('local_only');
-        await hydrateWorkspace('guest');
+        await hydrateWorkspace('guest', epoch);
+        if (isStale()) return null;
         if (landedOnAuth) {
           const guestProfile = await getProfile('guest');
+          if (isStale()) return null;
           navigate(guestProfile?.intake ? '/pro' : '/intake');
         }
       }
 
       return resolution;
     },
-    [hydrateWorkspace, navigate]
+    [beginAccountTransition, hydrateWorkspace, navigate]
   );
 
   const resolveMerge = useCallback(
     async (choice: 'keep_cloud' | 'keep_local') => {
       const uid = userIdRef.current;
-      if (!uid) return;
-      await applyMergeChoice(uid, choice);
+      const epoch = authEpochRef.current;
+      if (!uid || !mergeState) return;
+      await applyMergeChoice(uid, choice, undefined, mergeState.source);
+      if (authEpochRef.current !== epoch || userIdRef.current !== uid) return;
       setMergeState(null);
       const userScope: WorkspaceScope = `users/${uid}`;
       setActiveScope(userScope);
+      activeScopeRef.current = userScope;
       setTierStatus('pro_active');
-      setSyncBadgeState('backed_up');
-      await hydrateWorkspace(userScope);
+      tierStatusRef.current = 'pro_active';
+      const pending = (await listOutbox(userScope)).filter(
+        (e) => e.status === 'pending'
+      );
+      if (authEpochRef.current !== epoch || userIdRef.current !== uid) return;
+      setSyncBadgeState(pending.length > 0 ? 'pending_sync' : 'backed_up');
+      await hydrateWorkspace(userScope, epoch);
+      if (authEpochRef.current !== epoch || userIdRef.current !== uid) return;
       navigate('/plan');
     },
-    [hydrateWorkspace, navigate]
+    [hydrateWorkspace, mergeState, navigate]
   );
+
+  const cancelMerge = useCallback(() => {
+    setMergeState(null);
+    navigate('/');
+  }, [navigate]);
 
   const hydrateUserPreview = useCallback(async () => {
     await hydrateWorkspace(activeScope);
   }, [activeScope, hydrateWorkspace]);
 
-  const restoreFromCloud = useCallback(async () => {
-    const uid = userIdRef.current;
-    const client = getSupabaseClient();
-    if (!uid || !client) return;
-    const [{ data: profileData }, { data: plansData }] = await Promise.all([
-      client
-        .from('user_profiles')
-        .select('user_id, active_plan_id, sync_version, profile_data, updated_at')
-        .eq('user_id', uid)
-        .maybeSingle(),
-      client
-        .from('plans')
-        .select('id, origin, status, sync_version, schema_version, plan_data, created_at, updated_at')
-        .eq('user_id', uid),
-    ]);
-    await restoreCloudWorkspace(
-      uid,
-      (profileData as CloudProfileRow | null) ?? null,
-      (plansData as CloudPlanRow[] | null) ?? []
-    );
-    await hydrateWorkspace(`users/${uid}`);
-    setSyncBadgeState('backed_up');
-  }, [hydrateWorkspace]);
+  const cancelPendingRestore = useCallback(() => {
+    restoreEpochRef.current += 1;
+    pendingRestoreConfirmRef.current = null;
+  }, []);
 
-  const onSignedOutReset = useCallback(async () => {
-    setUserId(null);
-    setUserEmail(null);
-    setQuotaStatus(null);
-    setMergeState(null);
-    setTierStatus('free');
-    setActiveScope('guest');
-    setSyncBadgeState('local_only');
-    await hydrateWorkspace('guest');
-    navigate('/');
-  }, [hydrateWorkspace, navigate]);
+  const restoreFromCloud = useCallback(
+    async (options?: {
+      confirmationToken?: string;
+    }): Promise<RestoreFromCloudResult> => {
+      const uid = userIdRef.current;
+      if (!uid) {
+        return {
+          status: 'blocked',
+          reason: 'not_signed_in',
+          message: 'Please sign in before restoring from your cloud backup.',
+        };
+      }
+      if (restoreInFlightRef.current) {
+        return {
+          status: 'blocked',
+          reason: 'in_progress',
+          message: 'A cloud restore is already in progress. Please wait.',
+        };
+      }
+
+      restoreInFlightRef.current = true;
+      const epoch = restoreEpochRef.current;
+      const userScope: WorkspaceScope = `users/${uid}`;
+
+      const isStale = () =>
+        restoreEpochRef.current !== epoch || userIdRef.current !== uid;
+
+      try {
+        if (options?.confirmationToken !== undefined) {
+          const pending = pendingRestoreConfirmRef.current;
+          // Single-use: consume immediately before any async work.
+          pendingRestoreConfirmRef.current = null;
+          if (!pending || pending.token !== options.confirmationToken || pending.userId !== uid) {
+            return {
+              status: 'blocked',
+              reason: 'confirmation_invalid',
+              message:
+                'That confirmation is no longer valid. Please check your cloud backup again.',
+            };
+          }
+
+          const currentLocalRevision = await captureWorkspaceRevision(userScope);
+          if (isStale()) {
+            return {
+              status: 'blocked',
+              reason: 'confirmation_invalid',
+              message: 'Restore was canceled because your account changed.',
+            };
+          }
+          if (!revisionsEqual(currentLocalRevision, pending.localRevision)) {
+            return {
+              status: 'blocked',
+              reason: 'concurrent_local_edit',
+              message:
+                'Your local data changed after the prompt opened. Review the latest state before restoring.',
+            };
+          }
+
+          const freshSnapshot = await fetchCloudWorkspaceSnapshot(uid);
+          if (isStale()) {
+            return {
+              status: 'blocked',
+              reason: 'confirmation_invalid',
+              message: 'Restore was canceled because your account changed.',
+            };
+          }
+          const freshCloudFingerprint = fingerprintCloudSnapshot(
+            freshSnapshot.profile,
+            freshSnapshot.plans
+          );
+          if (freshCloudFingerprint !== pending.cloudFingerprint) {
+            return {
+              status: 'blocked',
+              reason: 'confirmation_invalid',
+              message:
+                'Your cloud backup changed since you reviewed it. Please restore again to review the new backup.',
+            };
+          }
+
+          await restoreCloudWorkspace(uid, freshSnapshot.profile, freshSnapshot.plans, {
+            expectedRevision: pending.localRevision,
+            confirmDestructiveOverwrite: true,
+          });
+          await hydrateWorkspace(userScope);
+          setSyncBadgeState('backed_up');
+          return { status: 'restored' };
+        }
+
+        pendingRestoreConfirmRef.current = null;
+        const localRevision = await captureWorkspaceRevision(userScope);
+        const snapshot = await fetchCloudWorkspaceSnapshot(uid);
+        if (isStale()) {
+          return {
+            status: 'blocked',
+            reason: 'confirmation_invalid',
+            message: 'Restore was canceled because your account changed.',
+          };
+        }
+
+        try {
+          await restoreCloudWorkspace(uid, snapshot.profile, snapshot.plans, {
+            expectedRevision: localRevision,
+          });
+          await hydrateWorkspace(userScope);
+          setSyncBadgeState('backed_up');
+          return { status: 'restored' };
+        } catch (err) {
+          if (err instanceof CloudRestoreBlockedError) {
+            if (err.reason === 'concurrent_local_edit') {
+              return {
+                status: 'blocked',
+                reason: err.reason,
+                message: err.message,
+              };
+            }
+            const token = crypto.randomUUID();
+            pendingRestoreConfirmRef.current = {
+              token,
+              userId: uid,
+              localRevision,
+              cloudFingerprint: fingerprintCloudSnapshot(snapshot.profile, snapshot.plans),
+              reason: err.reason,
+            };
+            return {
+              status: 'needs_confirmation',
+              reason: err.reason,
+              message: err.message,
+              confirmationToken: token,
+            };
+          }
+          throw err;
+        }
+      } catch (err) {
+        if (err instanceof CloudSnapshotError) {
+          if (err.kind === 'auth') {
+            setSyncBadgeState('paused_needs_reauth');
+            return {
+              status: 'failed',
+              message: 'Please sign in again to check your cloud backup. Your local data was kept.',
+            };
+          }
+          if (err.kind === 'permission') {
+            setSyncBadgeState('paused_pro_lapsed');
+            return {
+              status: 'failed',
+              message:
+                'An active Pro subscription is required to access your cloud backup. Your local data was kept.',
+            };
+          }
+          if (err.kind === 'offline' || err.kind === 'network') {
+            return {
+              status: 'failed',
+              message:
+                'Unable to reach your cloud backup right now. Your local data was kept.',
+            };
+          }
+          return {
+            status: 'failed',
+            message: 'Your cloud backup could not be verified. Your local data was kept.',
+          };
+        }
+        if (err instanceof CloudRestoreBlockedError) {
+          return {
+            status: 'blocked',
+            reason:
+              err.reason === 'concurrent_local_edit'
+                ? 'concurrent_local_edit'
+                : 'confirmation_invalid',
+            message: err.message,
+          };
+        }
+        return {
+          status: 'failed',
+          message: 'Unable to restore from your cloud backup. Your local data was kept.',
+        };
+      } finally {
+        restoreInFlightRef.current = false;
+      }
+    },
+    [hydrateWorkspace]
+  );
+
+  const onSignedOutReset = useCallback(
+    async (expectedUserId?: string) => {
+      if (expectedUserId) {
+        if (userIdRef.current !== expectedUserId) {
+          return;
+        }
+        const client = getSupabaseClient();
+        if (client) {
+          const { data } = await client.auth.getSession();
+          const sessionUser = data.session?.user;
+          if (sessionUser && sessionUser.id !== expectedUserId) {
+            beginAccountTransition(sessionUser);
+            void refreshProStatus().catch(() => undefined);
+            return;
+          }
+        }
+        if (userIdRef.current !== expectedUserId) {
+          return;
+        }
+      }
+      const epoch = beginAccountTransition(null);
+      await hydrateWorkspace('guest', epoch);
+      if (authEpochRef.current === epoch) {
+        navigate('/');
+      }
+    },
+    [beginAccountTransition, hydrateWorkspace, navigate, refreshProStatus]
+  );
 
   const handleSignOut = useCallback(
     async (options?: { force?: boolean; syncFirst?: boolean }) => {
@@ -366,14 +692,33 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     let active = true;
     const client = isSupabaseConfigured() ? getSupabaseClient() : null;
     const unbindRefresh = bindOnlineAuthRefresh(client);
+    const authSub =
+      client && typeof client.auth.onAuthStateChange === 'function'
+        ? client.auth.onAuthStateChange((event, session) => {
+            if (!active) return;
+            const nextUser = session?.user;
+            if (
+              (event === 'SIGNED_IN' ||
+                event === 'TOKEN_REFRESHED' ||
+                event === 'USER_UPDATED') &&
+              nextUser?.id &&
+              nextUser.id !== userIdRef.current
+            ) {
+              beginAccountTransition(nextUser);
+              void refreshProStatus().catch(() => undefined);
+            }
+          })
+        : null;
 
     const init = async () => {
       let bootScope: WorkspaceScope = 'guest';
       let signedInUserId: string | null = null;
       let signedInEmail: string | null = null;
+      const bootEpoch = authEpochRef.current;
 
       if (client) {
         const { data } = await client.auth.getSession();
+        if (!active || authEpochRef.current !== bootEpoch) return;
         if (data.session?.user) {
           signedInUserId = data.session.user.id;
           signedInEmail = data.session.user.email ?? null;
@@ -382,14 +727,19 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
             getProfile(userScope),
             listPlans(userScope),
           ]);
+          if (!active || authEpochRef.current !== bootEpoch) return;
           if (uProfile || uPlans.length > 0) {
             bootScope = userScope;
             setTierStatus('pro_active');
+            tierStatusRef.current = 'pro_active';
             const pending = (await listOutbox(userScope)).filter(
               (e) => e.status === 'pending'
             );
+            if (!active || authEpochRef.current !== bootEpoch) return;
             setSyncBadgeState(pending.length > 0 ? 'pending_sync' : 'backed_up');
           }
+          userIdRef.current = signedInUserId;
+          activeScopeRef.current = bootScope;
           setUserId(signedInUserId);
           setUserEmail(signedInEmail);
           setActiveScope(bootScope);
@@ -397,8 +747,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
       }
 
       const { loadedProfile, loadedPlans, loadedPreview, loadedInFlight } =
-        await hydrateWorkspace(bootScope);
-      if (!active) return;
+        await hydrateWorkspace(bootScope, bootEpoch);
+      if (!active || authEpochRef.current !== bootEpoch) return;
 
       const requestedPath =
         typeof window !== 'undefined' ? normalizeRoutePath(window.location.pathname) : '/';
@@ -418,11 +768,24 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
 
       if (signedInUserId && requestedPath !== '/pro/success') {
         void replayInFlightIfPresent(signedInUserId).then((res) => {
-          if (res?.ok && active) {
-            void hydrateWorkspace(`users/${signedInUserId}`).then(() => navigate('/preview'));
+          if (
+            res?.ok &&
+            active &&
+            authEpochRef.current === bootEpoch &&
+            userIdRef.current === signedInUserId
+          ) {
+            void hydrateWorkspace(`users/${signedInUserId}`, bootEpoch).then(() => {
+              if (
+                active &&
+                authEpochRef.current === bootEpoch &&
+                userIdRef.current === signedInUserId
+              ) {
+                navigate('/preview');
+              }
+            });
           }
         });
-        void refreshProStatus();
+        void refreshProStatus().catch(() => undefined);
       }
     };
 
@@ -434,12 +797,16 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
       }
       if (typeof navigator !== 'undefined' && navigator.onLine) {
         void syncNow();
-        if (userIdRef.current) {
-          void replayInFlightIfPresent(userIdRef.current).then((res) => {
-            if (res?.ok && active) {
-              void hydrateWorkspace(`users/${userIdRef.current}`).then(() =>
-                navigate('/preview')
-              );
+        const uid = userIdRef.current;
+        const epoch = authEpochRef.current;
+        if (uid) {
+          void replayInFlightIfPresent(uid).then((res) => {
+            if (res?.ok && active && authEpochRef.current === epoch && userIdRef.current === uid) {
+              void hydrateWorkspace(`users/${uid}`, epoch).then(() => {
+                if (active && authEpochRef.current === epoch && userIdRef.current === uid) {
+                  navigate('/preview');
+                }
+              });
             }
           });
         }
@@ -453,13 +820,14 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
 
     return () => {
       active = false;
+      authSub?.data.subscription.unsubscribe();
       unbindRefresh();
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleReconnect);
         document.removeEventListener('visibilitychange', handleReconnect);
       }
     };
-  }, [hydrateWorkspace, navigate, refreshProStatus, syncNow]);
+  }, [beginAccountTransition, hydrateWorkspace, navigate, refreshProStatus, syncNow]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -483,27 +851,33 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const saveDraftStep = useCallback(
     async (draft: Partial<Intake>) => {
+      const epoch = authEpochRef.current;
       const updated = await saveIntakeDraft(activeScope, draft);
-      setProfile(updated);
+      if (authEpochRef.current === epoch) setProfile(updated);
     },
     [activeScope]
   );
 
   const completeIntake = useCallback(
     async (intake: Intake) => {
+      const epoch = authEpochRef.current;
       const updated = await saveConfirmedIntake(activeScope, intake);
+      if (authEpochRef.current !== epoch) return;
       setProfile(updated);
       await maybeFlushProfile(updated);
-      navigate(tierStatusRef.current === 'pro_active' ? '/pro' : '/generate');
+      if (authEpochRef.current === epoch) {
+        navigate(tierStatusRef.current === 'pro_active' ? '/pro' : '/generate');
+      }
     },
     [activeScope, maybeFlushProfile, navigate]
   );
 
   const updateDisplayUnits = useCallback(
     async (displayUnits: DisplayUnits) => {
+      const epoch = authEpochRef.current;
       await saveDisplayUnits(activeScope, displayUnits);
-      const { loadedProfile } = await hydrateWorkspace(activeScope);
-      if (loadedProfile) {
+      const { loadedProfile } = await hydrateWorkspace(activeScope, epoch);
+      if (authEpochRef.current === epoch && loadedProfile) {
         await maybeFlushProfile(loadedProfile);
       }
     },
@@ -512,7 +886,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateProgramStartDate = useCallback(
     async (dateStr: string) => {
+      const epoch = authEpochRef.current;
       const updated = await saveProgramStartDate(activeScope, dateStr);
+      if (authEpochRef.current !== epoch) return;
       setProfile(updated);
       await maybeFlushProfile(updated);
     },
@@ -521,19 +897,21 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const updateLastSelectedSession = useCallback(
     async (planId: string, weekNumber: number, dayNumber: number) => {
+      const epoch = authEpochRef.current;
       const updated = await saveLastSelectedSession(
         activeScope,
         planId,
         weekNumber,
         dayNumber
       );
-      setProfile(updated);
+      if (authEpochRef.current === epoch) setProfile(updated);
     },
     [activeScope]
   );
 
   const stagePreviewBlueprint = useCallback(
     async (blueprint: Blueprint, intake: Intake, origin: PlanOrigin) => {
+      const epoch = authEpochRef.current;
       const record: PendingPreviewRecord = {
         scope: activeScope,
         blueprint,
@@ -542,6 +920,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         createdAt: new Date().toISOString(),
       };
       await setPendingPreview(record);
+      if (authEpochRef.current !== epoch) return;
       setPendingPreviewState(record);
       navigate('/preview');
     },
@@ -549,13 +928,16 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const discardPreview = useCallback(async () => {
+    const epoch = authEpochRef.current;
     await clearPendingPreview(activeScope);
+    if (authEpochRef.current !== epoch) return;
     setPendingPreviewState(null);
     navigate(tierStatusRef.current === 'pro_active' ? '/pro' : '/generate');
   }, [activeScope, navigate]);
 
   const activatePendingPreview = useCallback(async () => {
     if (!pendingPreview) return null;
+    const epoch = authEpochRef.current;
     const stamped = stampBlueprintToPlanDocument(
       pendingPreview.blueprint,
       pendingPreview.intake,
@@ -564,7 +946,8 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
     const { plan, prunedPlanIds } = await saveAndActivatePlan(activeScope, stamped);
     await clearPendingPreview(activeScope);
     void requestPersistentStorage();
-    const { loadedProfile } = await hydrateWorkspace(activeScope);
+    const { loadedProfile } = await hydrateWorkspace(activeScope, epoch);
+    if (authEpochRef.current !== epoch) return plan;
     if (
       tierStatusRef.current === 'pro_active' &&
       userIdRef.current &&
@@ -576,6 +959,7 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         plan,
         prunedPlanIds
       );
+      if (authEpochRef.current !== epoch) return plan;
       setSyncBadgeState('pending_sync');
       void syncNow();
     }
@@ -585,14 +969,17 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
 
   const removeArchivedPlan = useCallback(
     async (planId: string) => {
+      const epoch = authEpochRef.current;
       const removed = await deleteArchivedPlan(activeScope, planId);
-      await hydrateWorkspace(activeScope);
+      await hydrateWorkspace(activeScope, epoch);
+      if (authEpochRef.current !== epoch) return;
       if (
         removed &&
         tierStatusRef.current === 'pro_active' &&
         userIdRef.current
       ) {
         await enqueuePlanDeleteSync(userIdRef.current, planId);
+        if (authEpochRef.current !== epoch) return;
         setSyncBadgeState('pending_sync');
         void syncNow();
       }
@@ -601,7 +988,9 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
   );
 
   const resetLocalWorkspace = useCallback(async () => {
+    const epoch = authEpochRef.current;
     await clearWorkspace(activeScope);
+    if (authEpochRef.current !== epoch) return;
     setProfile(null);
     setPlans([]);
     setPendingPreviewState(null);
@@ -643,9 +1032,11 @@ export const AppStoreProvider: React.FC<{ children: React.ReactNode }> = ({
         resetLocalWorkspace,
         refreshProStatus,
         resolveMerge,
+        cancelMerge,
         hydrateUserPreview,
         syncNow,
         restoreFromCloud,
+        cancelPendingRestore,
         handleSignOut,
         onSignedOutReset,
       }}

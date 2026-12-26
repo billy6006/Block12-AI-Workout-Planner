@@ -19,7 +19,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         <span className="text-sm font-semibold tracking-[-0.01em] text-[#f0efe9]">
           Block12
         </span>
-        <span className="font-mono-tabular text-xs text-[#fbbf24]">4 Week Log</span>
+        <span className="font-mono-tabular text-xs text-[#fbbf24]">
+          {import.meta.env.MODE === 'phone-beta' ? 'Phone Beta' : '4 Week Log'}
+        </span>
       </div>
 
       <h1 className="text-center text-[32px] font-medium leading-[1.12] tracking-[-0.025em] text-[#f0efe9]">
@@ -29,7 +31,9 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       <p className="text-center text-[15px] leading-relaxed text-[#a8a59e]">
         Answer 9 quick questions to build a structured{' '}
         <span className="whitespace-nowrap">4-week</span> program tailored to your schedule, experience, and equipment.
-        {!showAuth ? ' No account required to start.' : ''}
+        {import.meta.env.MODE === 'phone-beta'
+          ? ' Plans and logs stay in this browser on this device.'
+          : !showAuth ? ' No account required to start.' : ''}
       </p>
 
       <ol className="divide-y divide-white/[0.06] border-t border-white/[0.06] text-sm text-[#a8a59e]">

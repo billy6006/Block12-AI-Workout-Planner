@@ -8,16 +8,42 @@ const planSchemaEntry = decodeURIComponent(
   new URL('./supabase/functions/_shared/plan-schema/index.ts', import.meta.url).pathname
 ).replace(/^\/([A-Za-z]:)/, '$1');
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  ...(mode === 'phone-beta' && {
+    envPrefix: [],
+    build: { outDir: 'phone-beta' },
+  }),
   plugins: [
     react(),
     tailwindcss(),
+    mode === 'phone-beta' && {
+      name: 'block12-phone-beta',
+      transformIndexHtml(html) {
+        return html
+          .replace(/<link\s+[^>]*https:\/\/fonts\.g(?:oogleapis|static)\.com[^>]*>/g, '')
+          .replace('<title>Block12 AI Workout Planner</title>', '<title>Block12 Beta</title>');
+      },
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: '_headers',
+          source: [
+            '/*',
+            "  Content-Security-Policy: default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; object-src 'none'; base-uri 'none'",
+            '  Referrer-Policy: no-referrer',
+            '  X-Robots-Tag: noindex, nofollow',
+            '/sw.js',
+            '  Cache-Control: no-cache',
+          ].join('\n'),
+        });
+      },
+    },
     VitePWA({
       registerType: 'autoUpdate',
       includeAssets: ['icons/icon-192.png', 'icons/icon-512.png'],
       manifest: {
-        name: 'Block12 AI Workout Planner',
-        short_name: 'Block12',
+        name: mode === 'phone-beta' ? 'Block12 Beta' : 'Block12 AI Workout Planner',
+        short_name: mode === 'phone-beta' ? 'Block12 Beta' : 'Block12',
         description: 'Offline-first 4-week progressive resistance training planner',
         start_url: '/',
         scope: '/',
@@ -71,4 +97,4 @@ export default defineConfig({
       },
     },
   },
-});
+}));

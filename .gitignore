@@ -1,5 +1,7 @@
 node_modules/
 dist/
+phone-beta/
+phone-beta.zip
 coverage/
 .env
 .env.local

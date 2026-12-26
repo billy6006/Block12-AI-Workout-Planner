@@ -92,20 +92,15 @@ describe('planDocument, promptBuilder, and pasteExtractor', () => {
     expect(doc.syncVersion).toBe(0);
 
     const startMs = Date.parse('2026-01-01T00:00:00.000Z');
-    expect(computeProgramWeek(doc.activatedAt, startMs, 4)).toBe(1);
-    expect(computeProgramWeek(doc.activatedAt, startMs + 22 * 86_400_000, 4)).toBe(4);
-    expect(computeProgramWeek(doc.activatedAt, startMs + 120 * 86_400_000, 4)).toBe(4);
-    expect(computeProgramWeek(doc.activatedAt, startMs + 120 * 86_400_000)).toBe(12);
+    expect(computeProgramWeek(doc.activatedAt, startMs)).toBe(1);
+    expect(computeProgramWeek(doc.activatedAt, startMs + 21 * 86_400_000)).toBe(4);
+    expect(computeProgramWeek(doc.activatedAt, startMs + 120 * 86_400_000)).toBe(4);
     expect(computeProgramWeek('invalid-date')).toBe(1);
 
-    const legacy12WeekDoc = {
-      ...doc,
-      weeks: Array.from({ length: 12 }, (_, idx) => ({
-        ...doc.weeks[idx % 4],
-        weekNumber: idx + 1,
-      })),
-    };
-    expect(PlanDocumentSchema.parse(legacy12WeekDoc).weeks).toHaveLength(12);
+    const { weeks } = PlanDocumentSchema.shape;
+    expect(weeks.safeParse(doc.weeks.slice(1)).success).toBe(false);
+    expect(weeks.safeParse([...doc.weeks, doc.weeks[0]]).success).toBe(false);
+    expect(weeks.safeParse([...doc.weeks].reverse()).success).toBe(false);
   });
 
   it('builds Free prompts with focusLabel schema and normalizes chatbot key aliases', () => {
@@ -245,14 +240,12 @@ describe('planDocument, promptBuilder, and pasteExtractor', () => {
       '2026-12-01T10:00:00.000Z'
     );
 
-    // No completed workouts yet, startDate in past -> shifts nextUp to today
     const initial = buildWorkoutSchedule(doc, [], '2026-12-01', '2026-12-09');
     expect(initial.total).toBe(12);
     expect(initial.completedCount).toBe(0);
     expect(initial.hasAnyCompleted).toBe(false);
     expect(initial.nextUp?.date).toBe('2026-12-09');
 
-    // Mark Week 1 Day 1 completely logged on 2026-12-08
     const logs = doc.weeks[0].sessions[0].exercises.map((ex) => ({
       scope: 'guest' as const,
       planId: doc.id,

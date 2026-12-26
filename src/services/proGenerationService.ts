@@ -11,15 +11,60 @@ import { getSupabaseClient } from './supabaseClient.ts';
 
 const IN_FLIGHT_TTL_MS = 15 * 60 * 1000;
 const POLL_DELAYS_MS = [3000, 6000, 12000];
-const activeGenerationPromises = new Map<string, Promise<ProGenerateOutcome>>();
+
+// Server error codes whose responses are definitive: the generate-plan
+// handler explicitly released the quota lease and confirmed no plan credit
+// was consumed, so clearing the local in-flight record is safe. Any other
+// 5xx response is an AMBIGUOUS failure — the server may have committed the
+// generation even though the client never saw the result — so the in-flight
+// record (and its idempotency key) must be preserved for safe replay.
+const DEFINITIVE_SERVER_ERROR_CODES = new Set([
+  'ai_output_invalid',
+  'missing_api_key',
+  'gemini_timeout',
+  'lease_expired',
+]);
+// HC-01 / Issue #6: single per-scope coordination map serializing the entire
+// generation lifecycle (reading, creating, dispatching, and clearing the
+// persisted in-flight record). Exposes observeActiveGeneration() so UI screens
+// can observe an active recovery/generation without ever initiating a new one.
+interface ReplayDecision {
+  promise: Promise<ProGenerateOutcome>;
+  intakeCanonical: string;
+}
+
+interface ScopeState {
+  tail: Promise<void>;
+  currentPromise: Promise<ProGenerateOutcome | null>;
+  latestIntakeCanonical: string | null;
+  replayDecision: Promise<ReplayDecision | null> | null;
+}
+
+const scopeStates = new Map<WorkspaceScope, ScopeState>();
 
 export function isGenerationInProgress(userId: string): boolean {
-  return activeGenerationPromises.has(`users/${userId}`);
+  return scopeStates.has(`users/${userId}`);
+}
+
+export function observeActiveGeneration(
+  userId: string
+): Promise<ProGenerateOutcome | null> | null {
+  return scopeStates.get(`users/${userId}`)?.currentPromise ?? null;
 }
 
 export async function resetInFlightGeneration(userId: string): Promise<void> {
   const scope: WorkspaceScope = `users/${userId}`;
-  if (!activeGenerationPromises.has(scope)) {
+  if (!isGenerationInProgress(userId)) {
+    await clearInFlightGeneration(scope);
+  }
+}
+
+async function clearInFlightGenerationIfMatches(
+  scope: WorkspaceScope,
+  expectedIdempotencyKey: string
+): Promise<void> {
+  const current = await getInFlightGeneration(scope);
+  if (current && current.idempotencyKey === expectedIdempotencyKey) {
     await clearInFlightGeneration(scope);
   }
 }
@@ -126,7 +171,7 @@ async function dispatchGeneration(
         origin: 'pro_ai',
         createdAt: new Date().toISOString(),
       });
-      await clearInFlightGeneration(scope);
+      await clearInFlightGenerationIfMatches(scope, idempotencyKey);
       return { ok: true, blueprint, requestId: respRequestId };
     }
 
@@ -169,8 +214,26 @@ async function dispatchGeneration(
       };
     }
 
-    // Terminal non-network error clears in_flight_generation
-    await clearInFlightGeneration(scope);
+    if (resp.status >= 500 && !DEFINITIVE_SERVER_ERROR_CODES.has(errorCode)) {
+      // Ambiguous server failure (e.g. generic HTTP 500, gateway error, or a
+      // non-JSON response). The commit may have succeeded server-side while
+      // the confirmation was lost. Do NOT clear the in-flight record: keeping
+      // it preserves the original idempotency key so the next attempt replays
+      // the same server-side request instead of reserving a second lease and
+      // potentially consuming a duplicate generation credit.
+      return {
+        ok: false,
+        errorCode,
+        message: String(
+          payload.message ??
+            'Generation hit a server error. Your request stays saved; trying again will safely resume or replay it.'
+        ),
+        requestId: respRequestId,
+        stillInFlight: true,
+      };
+    }
+
+    await clearInFlightGenerationIfMatches(scope, idempotencyKey);
     return {
       ok: false,
       errorCode,
@@ -188,25 +251,23 @@ async function dispatchGeneration(
   };
 }
 
-function runSingleFlight(
-  scope: WorkspaceScope,
-  intake: Intake,
-  idempotencyKey: string,
-  requestId: string,
-  deps: ProGenerationDeps
-): Promise<ProGenerateOutcome> {
-  const existingPromise = activeGenerationPromises.get(scope);
-  if (existingPromise) {
-    return existingPromise;
+// Issue #6: canonical JSON comparison so two intakes with identical answers
+// but different key insertion order still compare equal. Used to decide
+// whether a stored in-flight record may be reused.
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
   }
-
-  const promise = dispatchGeneration(scope, intake, idempotencyKey, requestId, deps).finally(() => {
-    if (activeGenerationPromises.get(scope) === promise) {
-      activeGenerationPromises.delete(scope);
-    }
-  });
-  activeGenerationPromises.set(scope, promise);
-  return promise;
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+    .join(',')}}`;
 }
 
 export async function generateProPlan(
@@ -216,31 +277,82 @@ export async function generateProPlan(
 ): Promise<ProGenerateOutcome> {
   const deps = { ...getDefaultDeps(), ...options?.customDeps };
   const scope: WorkspaceScope = `users/${userId}`;
-  const active = activeGenerationPromises.get(scope);
-  if (active) {
-    return active;
+  const intakeCanonical = canonicalJson(intake);
+  const pendingReplay = scopeStates.get(scope)?.replayDecision;
+  if (pendingReplay) {
+    // Wait for the in-progress replay decision so identical manual generation
+    // shares the replay instead of queuing a second dispatch after it clears
+    // the seeded in_flight_generation record.
+    const replayed = await pendingReplay;
+    if (replayed && replayed.intakeCanonical === intakeCanonical) {
+      return replayed.promise;
+    }
+  }
+  const current = scopeStates.get(scope);
+  if (current && current.latestIntakeCanonical === intakeCanonical) {
+    // Same intake answers already active or queued: share the result.
+    return current.currentPromise as Promise<ProGenerateOutcome>;
   }
 
-  const now = deps.nowMs ?? (() => Date.now());
-  const existing = await getInFlightGeneration(scope);
+  // Synchronously enqueue behind any active/queued lifecycle for this scope so
+  // reading, creating, dispatching, and clearing in_flight_generation are
+  // strictly serialized per user.
+  const previousTail = current?.tail ?? Promise.resolve();
+  let resolveTail!: () => void;
+  const nextTail = new Promise<void>((resolve) => {
+    resolveTail = resolve;
+  });
 
-  let idempotencyKey: string = crypto.randomUUID();
-  let requestId: string = crypto.randomUUID();
-  if (existing && Date.parse(existing.expiresAt) > now()) {
-    idempotencyKey = existing.idempotencyKey;
-    requestId = existing.requestId;
-  } else {
-    await setInFlightGeneration({
-      scope,
-      idempotencyKey,
-      requestId,
-      intake,
-      createdAt: new Date(now()).toISOString(),
-      expiresAt: new Date(now() + IN_FLIGHT_TTL_MS).toISOString(),
-    });
-  }
+  const state: ScopeState = {
+    tail: nextTail,
+    currentPromise: Promise.resolve(null),
+    latestIntakeCanonical: intakeCanonical,
+    replayDecision: null,
+  };
+  scopeStates.set(scope, state);
 
-  return runSingleFlight(scope, intake, idempotencyKey, requestId, deps);
+  const promise = (async (): Promise<ProGenerateOutcome> => {
+    await previousTail;
+    try {
+      const now = deps.nowMs ?? (() => Date.now());
+      const existing = await getInFlightGeneration(scope);
+
+      let idempotencyKey: string = crypto.randomUUID();
+      let requestId: string = crypto.randomUUID();
+      // Issue #6: only reuse a stored in-flight record when it is unexpired AND
+      // was created from the SAME intake answers. Reusing a key whose record has
+      // different intake would collide with the server-side intake fingerprint
+      // binding (rejected as intake_changed) and could let a stale request
+      // overwrite a newer one. Different answers -> mint a fresh key/record.
+      if (
+        existing &&
+        Date.parse(existing.expiresAt) > now() &&
+        canonicalJson(existing.intake) === intakeCanonical
+      ) {
+        idempotencyKey = existing.idempotencyKey;
+        requestId = existing.requestId;
+      } else {
+        await setInFlightGeneration({
+          scope,
+          idempotencyKey,
+          requestId,
+          intake,
+          createdAt: new Date(now()).toISOString(),
+          expiresAt: new Date(now() + IN_FLIGHT_TTL_MS).toISOString(),
+        });
+      }
+
+      return await dispatchGeneration(scope, intake, idempotencyKey, requestId, deps);
+    } finally {
+      if (scopeStates.get(scope) === state) {
+        scopeStates.delete(scope);
+      }
+      resolveTail();
+    }
+  })();
+
+  state.currentPromise = promise;
+  return promise;
 }
 
 export async function replayInFlightIfPresent(
@@ -249,32 +361,102 @@ export async function replayInFlightIfPresent(
 ): Promise<ProGenerateOutcome | null> {
   const deps = { ...getDefaultDeps(), ...customDeps };
   const scope: WorkspaceScope = `users/${userId}`;
-  const active = activeGenerationPromises.get(scope);
-  if (active) {
-    return active;
-  }
-
-  const record = await getInFlightGeneration(scope);
-  if (!record) return null;
-
   const now = deps.nowMs ?? (() => Date.now());
-  if (Date.parse(record.expiresAt) <= now()) {
-    await clearInFlightGeneration(scope);
+
+  const existingState = scopeStates.get(scope);
+  if (existingState) {
+    if (existingState.replayDecision) {
+      const replayed = await existingState.replayDecision;
+      return replayed ? replayed.promise : null;
+    }
+    // Another lifecycle is active or queued: never mutate/clear the persisted
+    // record. Only share the active/queued promise if it is dispatching THIS
+    // record's unexpired intake.
+    if (!existingState.latestIntakeCanonical) return null;
+    const record = await getInFlightGeneration(scope);
+    if (
+      record &&
+      Date.parse(record.expiresAt) > now() &&
+      existingState.latestIntakeCanonical === canonicalJson(record.intake)
+    ) {
+      return existingState.currentPromise;
+    }
     return null;
   }
 
-  // Never discard in_flight_generation while offline
-  if (!deps.isOnline()) {
-    return null;
-  }
+  // Scope is idle: acquire the lifecycle lock synchronously so reading,
+  // expiry-clearing, and replaying in_flight_generation are serialized.
+  let resolveTail!: () => void;
+  const nextTail = new Promise<void>((resolve) => {
+    resolveTail = resolve;
+  });
 
-  return runSingleFlight(
-    scope,
-    record.intake,
-    record.idempotencyKey,
-    record.requestId,
-    deps
-  );
+  let resolveReplayDecision!: (value: ReplayDecision | null) => void;
+  let replayDecisionSettled = false;
+  const replayDecision = new Promise<ReplayDecision | null>((resolve) => {
+    resolveReplayDecision = resolve;
+  });
+
+  const state: ScopeState = {
+    tail: nextTail,
+    currentPromise: Promise.resolve(null),
+    latestIntakeCanonical: null,
+    replayDecision,
+  };
+  scopeStates.set(scope, state);
+
+  const settleDecision = (value: ReplayDecision | null): void => {
+    if (replayDecisionSettled) return;
+    replayDecisionSettled = true;
+    state.replayDecision = null;
+    resolveReplayDecision(value);
+  };
+
+  const promise = (async (): Promise<ProGenerateOutcome | null> => {
+    try {
+      const record = await getInFlightGeneration(scope);
+      if (!record) {
+        settleDecision(null);
+        return null;
+      }
+
+      if (Date.parse(record.expiresAt) <= now()) {
+        await clearInFlightGenerationIfMatches(scope, record.idempotencyKey);
+        settleDecision(null);
+        return null;
+      }
+
+      // Never discard in_flight_generation while offline
+      if (!deps.isOnline()) {
+        settleDecision(null);
+        return null;
+      }
+
+      const intakeCanonical = canonicalJson(record.intake);
+      const dispatchPromise = dispatchGeneration(
+        scope,
+        record.intake,
+        record.idempotencyKey,
+        record.requestId,
+        deps
+      );
+      state.latestIntakeCanonical = intakeCanonical;
+      settleDecision({
+        promise: dispatchPromise,
+        intakeCanonical,
+      });
+      return await dispatchPromise;
+    } finally {
+      settleDecision(null);
+      if (scopeStates.get(scope) === state) {
+        scopeStates.delete(scope);
+      }
+      resolveTail();
+    }
+  })();
+
+  state.currentPromise = promise;
+  return promise;
 }
 
 export type PlanReportReason =
