@@ -65,9 +65,23 @@ export interface PendingPreviewRecord {
   createdAt: string;
 }
 
+export interface PersistedRestTimerRecord {
+  planId: string;
+  exerciseName: string;
+  totalSeconds: number;
+  remainingMs: number;
+  endsAt: number | null;
+  running: boolean;
+  paused: boolean;
+  completed: boolean;
+  muted: boolean;
+  updatedAt: number;
+}
+
 export interface MetaRecord {
   scope: WorkspaceScope;
   promotion_complete: boolean;
+  restTimer?: PersistedRestTimerRecord;
 }
 
 export interface SetLogEntry {
@@ -548,6 +562,58 @@ export async function clearWorkspace(scope: WorkspaceScope): Promise<void> {
   await tx.objectStore('in_flight_generation').delete(scope);
   await tx.objectStore('pending_preview').delete(scope);
   await tx.objectStore('meta').delete(scope);
+  await tx.done;
+
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const prefix = `block12:rest_timer:${scope}:`;
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith(prefix)) {
+          keysToRemove.push(key);
+        }
+      }
+      for (const key of keysToRemove) {
+        localStorage.removeItem(key);
+      }
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
+export async function getRestTimerState(
+  scope: WorkspaceScope
+): Promise<PersistedRestTimerRecord | undefined> {
+  const db = await getWorkspaceDb();
+  const meta = await db.get('meta', scope);
+  return meta?.restTimer;
+}
+
+export async function saveRestTimerState(
+  scope: WorkspaceScope,
+  timer: PersistedRestTimerRecord | null
+): Promise<void> {
+  const db = await getWorkspaceDb();
+  const tx = db.transaction('meta', 'readwrite');
+  tx.done.catch(() => undefined);
+  const store = tx.objectStore('meta');
+  const existing = await store.get(scope);
+  if (timer === null) {
+    if (existing) {
+      await store.put({
+        scope,
+        promotion_complete: existing.promotion_complete,
+      });
+    }
+  } else {
+    await store.put({
+      scope,
+      promotion_complete: existing?.promotion_complete ?? false,
+      restTimer: timer,
+    });
+  }
   await tx.done;
 }
 
