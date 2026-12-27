@@ -22,10 +22,13 @@ import {
 } from '../plans/workoutCalendar.ts';
 import {
   exportFreeBackupJson,
+  getRestTimerState,
   listPlanExerciseLogs,
   listScopeExerciseLogs,
   patchExerciseLogSet,
+  saveRestTimerState,
   type ExerciseLogRecord,
+  type PersistedRestTimerRecord,
   type ProfileRecord,
   type SetLogEntry,
   type WorkspaceScope,
@@ -101,6 +104,156 @@ function syncRunningTimer(prev: RestTimerState, now: number): RestTimerState {
   }
   if (remainingMs === prev.remainingMs) return prev;
   return { ...prev, remainingMs };
+}
+
+function restTimerStorageKey(scope: WorkspaceScope, planId: string): string {
+  return `block12:rest_timer:${scope}:${planId}`;
+}
+
+function isValidPersistedTimer(
+  value: unknown,
+  expectedPlanId: string
+): value is PersistedRestTimerRecord {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Partial<PersistedRestTimerRecord>;
+  return (
+    r.planId === expectedPlanId &&
+    typeof r.exerciseName === 'string' &&
+    typeof r.totalSeconds === 'number' &&
+    Number.isFinite(r.totalSeconds) &&
+    r.totalSeconds > 0 &&
+    typeof r.remainingMs === 'number' &&
+    Number.isFinite(r.remainingMs) &&
+    r.remainingMs >= 0 &&
+    (r.endsAt === null || (typeof r.endsAt === 'number' && Number.isFinite(r.endsAt))) &&
+    typeof r.running === 'boolean' &&
+    typeof r.paused === 'boolean' &&
+    typeof r.completed === 'boolean' &&
+    typeof r.muted === 'boolean' &&
+    typeof r.updatedAt === 'number'
+  );
+}
+
+function readLocalTimerMirror(
+  scope: WorkspaceScope,
+  planId: string
+): PersistedRestTimerRecord | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(restTimerStorageKey(scope, planId));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidPersistedTimer(parsed, planId) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeLocalTimerMirror(
+  scope: WorkspaceScope,
+  planId: string,
+  record: PersistedRestTimerRecord | null
+): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const key = restTimerStorageKey(scope, planId);
+    if (record === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, JSON.stringify(record));
+    }
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
+function pickNewestTimerRecord(
+  a: PersistedRestTimerRecord | null,
+  b: PersistedRestTimerRecord | null
+): PersistedRestTimerRecord | null {
+  if (!a) return b;
+  if (!b) return a;
+  return b.updatedAt > a.updatedAt ? b : a;
+}
+
+function hydrateRestTimer(
+  record: PersistedRestTimerRecord,
+  now: number
+): { state: RestTimerState; expiredWhileClosed: boolean } {
+  if (record.running && record.endsAt !== null) {
+    const remainingMs = Math.max(0, record.endsAt - now);
+    if (remainingMs <= 0) {
+      return {
+        state: {
+          exerciseName: record.exerciseName,
+          totalSeconds: record.totalSeconds,
+          remainingMs: 0,
+          endsAt: null,
+          running: false,
+          paused: false,
+          completed: true,
+          completionId: 1,
+        },
+        expiredWhileClosed: true,
+      };
+    }
+    return {
+      state: {
+        exerciseName: record.exerciseName,
+        totalSeconds: record.totalSeconds,
+        remainingMs,
+        endsAt: record.endsAt,
+        running: true,
+        paused: false,
+        completed: false,
+        completionId: 0,
+      },
+      expiredWhileClosed: false,
+    };
+  }
+  if (record.completed) {
+    return {
+      state: {
+        exerciseName: record.exerciseName,
+        totalSeconds: record.totalSeconds,
+        remainingMs: 0,
+        endsAt: null,
+        running: false,
+        paused: false,
+        completed: true,
+        completionId: 0,
+      },
+      expiredWhileClosed: false,
+    };
+  }
+  if (record.paused) {
+    return {
+      state: {
+        exerciseName: record.exerciseName,
+        totalSeconds: record.totalSeconds,
+        remainingMs: record.remainingMs,
+        endsAt: null,
+        running: false,
+        paused: true,
+        completed: false,
+        completionId: 0,
+      },
+      expiredWhileClosed: false,
+    };
+  }
+  return {
+    state: {
+      exerciseName: record.exerciseName,
+      totalSeconds: record.totalSeconds,
+      remainingMs: record.totalSeconds * 1000,
+      endsAt: null,
+      running: false,
+      paused: false,
+      completed: false,
+      completionId: 0,
+    },
+    expiredWhileClosed: false,
+  };
 }
 
 let sharedAudioCtx: AudioContext | null = null;
@@ -294,7 +447,13 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [restTimer, setRestTimer] = useState<RestTimerState>(DEFAULT_REST_TIMER);
   const [timerMuted, setTimerMuted] = useState<boolean>(false);
+  const restTimerRef = useRef<RestTimerState>(DEFAULT_REST_TIMER);
+  const timerMutedRef = useRef<boolean>(false);
+  const timerActionEpochRef = useRef(0);
+  const lastTimerUpdatedAtRef = useRef(0);
   const lastAlertedCompletionIdRef = useRef(0);
+  restTimerRef.current = restTimer;
+  timerMutedRef.current = timerMuted;
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -414,10 +573,101 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeScope, activePlan?.id, displayUnits, logsReloadNonce]);
 
+  const persistTimerRecord = (
+    scope: WorkspaceScope,
+    planId: string,
+    nextTimer: RestTimerState,
+    nextMuted: boolean
+  ) => {
+    const updatedAt = Math.max(Date.now(), lastTimerUpdatedAtRef.current + 1);
+    lastTimerUpdatedAtRef.current = updatedAt;
+    const record: PersistedRestTimerRecord = {
+      planId,
+      exerciseName: nextTimer.exerciseName,
+      totalSeconds: nextTimer.totalSeconds,
+      remainingMs: nextTimer.remainingMs,
+      endsAt: nextTimer.endsAt,
+      running: nextTimer.running,
+      paused: nextTimer.paused,
+      completed: nextTimer.completed,
+      muted: nextMuted,
+      updatedAt,
+    };
+    writeLocalTimerMirror(scope, planId, record);
+    void saveRestTimerState(scope, record).catch(() => undefined);
+  };
+
+  const applyTimerState = (
+    updater: (prev: RestTimerState) => RestTimerState,
+    nextMuted = timerMutedRef.current
+  ) => {
+    timerActionEpochRef.current += 1;
+    const next = updater(restTimerRef.current);
+    restTimerRef.current = next;
+    setRestTimer(next);
+    if (activePlan) {
+      persistTimerRecord(activeScope, activePlan.id, next, nextMuted);
+    }
+  };
+
+  useEffect(() => {
+    timerActionEpochRef.current += 1;
+    const restoreEpoch = timerActionEpochRef.current;
+    lastAlertedCompletionIdRef.current = 0;
+    restTimerRef.current = DEFAULT_REST_TIMER;
+    timerMutedRef.current = false;
+    setRestTimer(DEFAULT_REST_TIMER);
+    setTimerMuted(false);
+
+    if (!activePlan) return;
+    const planId = activePlan.id;
+    let mounted = true;
+
+    const applyRecord = (record: PersistedRestTimerRecord) => {
+      if (record.updatedAt > lastTimerUpdatedAtRef.current) {
+        lastTimerUpdatedAtRef.current = record.updatedAt;
+      }
+      const { state, expiredWhileClosed } = hydrateRestTimer(record, Date.now());
+      restTimerRef.current = state;
+      timerMutedRef.current = record.muted;
+      setRestTimer(state);
+      setTimerMuted(record.muted);
+      if (expiredWhileClosed) {
+        persistTimerRecord(activeScope, planId, state, record.muted);
+      }
+    };
+
+    const mirrored = readLocalTimerMirror(activeScope, planId);
+
+    void getRestTimerState(activeScope)
+      .catch(() => undefined)
+      .then((stored) => {
+        if (!mounted || timerActionEpochRef.current !== restoreEpoch) return;
+        const validIdb = stored && isValidPersistedTimer(stored, planId) ? stored : null;
+        const winner = pickNewestTimerRecord(mirrored, validIdb);
+        if (winner) {
+          applyRecord(winner);
+        }
+      });
+
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeScope, activePlan?.id]);
+
   useEffect(() => {
     if (!restTimer.running) return;
     const sync = () => {
-      setRestTimer((prev) => syncRunningTimer(prev, Date.now()));
+      const prev = restTimerRef.current;
+      const next = syncRunningTimer(prev, Date.now());
+      if (next !== prev) {
+        restTimerRef.current = next;
+        setRestTimer(next);
+        if (next.completed && activePlan) {
+          persistTimerRecord(activeScope, activePlan.id, next, timerMutedRef.current);
+        }
+      }
     };
     const handleVisibility = () => {
       if (typeof document === 'undefined' || document.visibilityState === 'visible') {
@@ -442,7 +692,8 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         window.removeEventListener('pageshow', sync);
       }
     };
-  }, [restTimer.running]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restTimer.running, activeScope, activePlan?.id]);
 
   useEffect(() => {
     if (
@@ -616,11 +867,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     if (!wasDone && isNowDone && restMeta && restMeta.restSeconds > 0) {
       unlockTimerAudio();
       const durationMs = restMeta.restSeconds * 1000;
-      setRestTimer((prev) => ({
+      const now = Date.now();
+      applyTimerState((prev) => ({
         exerciseName: restMeta.exerciseName,
         totalSeconds: restMeta.restSeconds,
         remainingMs: durationMs,
-        endsAt: Date.now() + durationMs,
+        endsAt: now + durationMs,
         running: true,
         paused: false,
         completed: false,
@@ -1925,7 +2177,18 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   title={timerMuted ? 'Sound off' : 'Sound on'}
                   onClick={() => {
                     if (timerMuted) unlockTimerAudio();
-                    setTimerMuted((m) => !m);
+                    timerActionEpochRef.current += 1;
+                    const nextMuted = !timerMutedRef.current;
+                    timerMutedRef.current = nextMuted;
+                    setTimerMuted(nextMuted);
+                    if (activePlan) {
+                      persistTimerRecord(
+                        activeScope,
+                        activePlan.id,
+                        restTimerRef.current,
+                        nextMuted
+                      );
+                    }
                   }}
                   className={`raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
                     timerMuted ? 'text-[#78756e]' : 'text-[#fbbf24]'
@@ -1958,7 +2221,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   onClick={() => {
                     unlockTimerAudio();
                     const now = Date.now();
-                    setRestTimer((prev) => {
+                    applyTimerState((prev) => {
                       const currentRemMs = getRemainingMs(prev, now);
                       if (!prev.running && !prev.paused) {
                         const nextTotal = Math.max(15, prev.totalSeconds - 15);
@@ -1999,7 +2262,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   onClick={() => {
                     unlockTimerAudio();
                     const now = Date.now();
-                    setRestTimer((prev) => {
+                    applyTimerState((prev) => {
                       const currentRemMs = getRemainingMs(prev, now);
                       if (!prev.running && !prev.paused) {
                         const nextTotal = prev.totalSeconds + 15;
@@ -2029,7 +2292,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   onClick={() => {
                     unlockTimerAudio();
                     const now = Date.now();
-                    setRestTimer((prev) => {
+                    applyTimerState((prev) => {
                       if (prev.running) {
                         const remainingMs = getRemainingMs(prev, now);
                         return {
@@ -2074,7 +2337,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 <button
                   type="button"
                   onClick={() =>
-                    setRestTimer((prev) => ({
+                    applyTimerState((prev) => ({
                       ...prev,
                       remainingMs: prev.totalSeconds * 1000,
                       endsAt: null,
