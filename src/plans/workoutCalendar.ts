@@ -1,5 +1,6 @@
 import type { PlanDocument, PlanSession } from './planDocument.ts';
 import type { ExerciseLogRecord } from '../services/localWorkspace.ts';
+import { isSetEntryComplete } from './unitFormat.ts';
 
 export interface ScheduledWorkoutItem {
   weekNumber: number;
@@ -58,7 +59,7 @@ function getCompletionDate(
     if (!rec) return null;
     for (let i = 0; i < ex.sets; i++) {
       const entry = rec.sets[i];
-      if (!entry?.weight.trim() || !entry?.reps.trim()) {
+      if (!isSetEntryComplete(entry)) {
         return null;
       }
     }

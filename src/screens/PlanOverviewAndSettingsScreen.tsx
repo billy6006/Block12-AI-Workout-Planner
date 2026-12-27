@@ -8,7 +8,11 @@ import {
 import {
   computeSetVolume,
   formatCompactVolume,
+  formatDisplayWeight,
   formatWorkoutDescriptionUnits,
+  isSetEntryComplete,
+  isValidRepsInput,
+  isValidWeightInput,
 } from '../plans/unitFormat.ts';
 import {
   buildWorkoutSchedule,
@@ -20,10 +24,11 @@ import {
   exportFreeBackupJson,
   listPlanExerciseLogs,
   listScopeExerciseLogs,
-  saveExerciseLog,
+  patchExerciseLogSet,
   type ExerciseLogRecord,
   type ProfileRecord,
   type SetLogEntry,
+  type WorkspaceScope,
 } from '../services/localWorkspace.ts';
 import { formatSupportDiagnostics } from '../services/diagnostics.ts';
 import { openCustomerPortal } from '../services/stripeClient.ts';
@@ -37,21 +42,66 @@ export interface PlanOverviewAndSettingsScreenProps {
 
 type LogMap = Record<string, ExerciseLogRecord>;
 
+interface PendingSetSave {
+  target: string;
+  scope: WorkspaceScope;
+  planId: string;
+  weekNumber: number;
+  exerciseId: string;
+  totalSets: number;
+  setIndex: number;
+  entry: SetLogEntry;
+  version: number;
+  epoch: number;
+  status: 'saving' | 'failed';
+}
+
 interface RestTimerState {
   exerciseName: string;
   totalSeconds: number;
-  remainingSeconds: number;
+  remainingMs: number;
+  endsAt: number | null;
   running: boolean;
+  paused: boolean;
   completed: boolean;
+  completionId: number;
 }
 
 const DEFAULT_REST_TIMER: RestTimerState = {
   exerciseName: 'Custom rest',
   totalSeconds: 60,
-  remainingSeconds: 60,
+  remainingMs: 60_000,
+  endsAt: null,
   running: false,
+  paused: false,
   completed: false,
+  completionId: 0,
 };
+
+function getRemainingMs(timer: RestTimerState, now: number): number {
+  if (!timer.running || timer.endsAt === null) {
+    return timer.remainingMs;
+  }
+  return Math.max(0, timer.endsAt - now);
+}
+
+function syncRunningTimer(prev: RestTimerState, now: number): RestTimerState {
+  if (!prev.running || prev.endsAt === null) return prev;
+  const remainingMs = Math.max(0, prev.endsAt - now);
+  if (remainingMs <= 0) {
+    return {
+      ...prev,
+      remainingMs: 0,
+      endsAt: null,
+      running: false,
+      paused: false,
+      completed: true,
+      completionId: prev.completionId + 1,
+    };
+  }
+  if (remainingMs === prev.remainingMs) return prev;
+  return { ...prev, remainingMs };
+}
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -231,9 +281,27 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     () => resolveInitialWeekAndDay(activePlan, profile).day
   );
   const [logRecords, setLogRecords] = useState<LogMap>({});
-  const [otherPlansVolume, setOtherPlansVolume] = useState<number>(0);
+  const [otherPlanLogs, setOtherPlanLogs] = useState<ExerciseLogRecord[]>([]);
+  const [logsState, setLogsState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [logsLoadedFor, setLogsLoadedFor] = useState<string | null>(null);
+  const [logsReloadNonce, setLogsReloadNonce] = useState(0);
+  const logRecordsRef = useRef<LogMap>({});
+  logRecordsRef.current = logRecords;
+  const pendingSavesRef = useRef<Map<string, PendingSetSave>>(new Map());
+  const saveEpochRef = useRef(0);
+  const saveVersionRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [restTimer, setRestTimer] = useState<RestTimerState>(DEFAULT_REST_TIMER);
   const [timerMuted, setTimerMuted] = useState<boolean>(false);
+  const lastAlertedCompletionIdRef = useRef(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const [calOpen, setCalOpen] = useState(false);
   const [calMonth, setCalMonth] = useState<Date>(() => {
@@ -248,62 +316,145 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     setTab(initialTab);
   }, [initialTab]);
 
+  const displayUnits: DisplayUnits =
+    profile?.intake?.displayUnits ??
+    profile?.intakeDraft?.displayUnits ??
+    activePlan?.intake.displayUnits ??
+    'imperial';
+  const weightUnit = displayUnits === 'metric' ? 'kg' : 'lbs';
+
+  const currentLogTarget = activePlan ? `${activeScope}::${activePlan.id}` : null;
+  const logsReady = Boolean(
+    activePlan && logsState === 'ready' && logsLoadedFor === currentLogTarget
+  );
+
+  const syncSaveStatus = (target: string | null) => {
+    let hasFailed = false;
+    let hasSaving = false;
+    if (target) {
+      for (const save of pendingSavesRef.current.values()) {
+        if (save.target !== target) continue;
+        if (save.status === 'failed') {
+          hasFailed = true;
+          break;
+        }
+        hasSaving = true;
+      }
+    }
+    setSaveStatus(hasFailed ? 'failed' : hasSaving ? 'saving' : 'saved');
+  };
+
   useEffect(() => {
+    saveEpochRef.current += 1;
+    pendingSavesRef.current.clear();
+    setSaveStatus('saved');
+    logRecordsRef.current = {};
     setLogRecords({});
-    setOtherPlansVolume(0);
+    setOtherPlanLogs([]);
+    setLogsLoadedFor(null);
+    setLogsState(activePlan ? 'loading' : 'ready');
     if (!activePlan) return;
     const resolved = resolveInitialWeekAndDay(activePlan, profile);
     setSelectedWeek(resolved.week);
     setSelectedDay(resolved.day);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeScope, activePlan?.id]);
+
+  useEffect(() => {
+    if (!activePlan || !currentLogTarget) return;
     let mounted = true;
+    setLogsState('loading');
     const loadLogs = async () => {
-      const [saved, allScopeLogs] = await Promise.all([
-        listPlanExerciseLogs(activeScope, activePlan.id),
-        listScopeExerciseLogs(activeScope),
-      ]);
-      if (!mounted) return;
-      const mapped: LogMap = {};
-      for (const rec of saved) {
-        mapped[logKey(rec.weekNumber, rec.exerciseId)] = rec;
-      }
-      let priorVolume = 0;
-      for (const rec of allScopeLogs) {
-        if (rec.planId === activePlan.id) continue;
-        for (const s of rec.sets) {
-          priorVolume += computeSetVolume(s.weight, s.reps);
+      try {
+        const [saved, allScopeLogs] = await Promise.all([
+          listPlanExerciseLogs(activeScope, activePlan.id),
+          listScopeExerciseLogs(activeScope),
+        ]);
+        if (!mounted) return;
+        const mapped: LogMap = {};
+        for (const rec of saved) {
+          mapped[logKey(rec.weekNumber, rec.exerciseId)] = rec;
         }
+        // Preserve any unsaved/in-flight edits across reloads (e.g. unit toggles).
+        for (const save of pendingSavesRef.current.values()) {
+          if (save.target !== currentLogTarget) continue;
+          const key = logKey(save.weekNumber, save.exerciseId);
+          const existing = mapped[key];
+          const baseSets = existing?.sets ?? [];
+          const len = Math.max(save.totalSets, baseSets.length, save.setIndex + 1);
+          const nextSets: SetLogEntry[] = Array.from({ length: len }, (_, i) => {
+            return baseSets[i] ?? { setNumber: i + 1, weight: '', reps: '' };
+          });
+          nextSets[save.setIndex] = save.entry;
+          mapped[key] = {
+            scope: save.scope,
+            planId: save.planId,
+            weekNumber: save.weekNumber,
+            exerciseId: save.exerciseId,
+            sets: nextSets,
+            updatedAt: existing?.updatedAt ?? new Date().toISOString(),
+          };
+        }
+        logRecordsRef.current = mapped;
+        setLogRecords(mapped);
+        setOtherPlanLogs(allScopeLogs.filter((rec) => rec.planId !== activePlan.id));
+        setLogsLoadedFor(currentLogTarget);
+        setLogsState('ready');
+        syncSaveStatus(currentLogTarget);
+      } catch {
+        if (!mounted) return;
+        setLogsLoadedFor(null);
+        setLogsState('error');
       }
-      setLogRecords(mapped);
-      setOtherPlansVolume(priorVolume);
     };
     void loadLogs();
     return () => {
       mounted = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeScope, activePlan?.id]);
+  }, [activeScope, activePlan?.id, displayUnits, logsReloadNonce]);
 
   useEffect(() => {
     if (!restTimer.running) return;
-    const timerId = setInterval(() => {
-      setRestTimer((prev) => {
-        if (!prev.running) return prev;
-        if (prev.remainingSeconds <= 1) {
-          return { ...prev, remainingSeconds: 0, running: false, completed: true };
-        }
-        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
-      });
-    }, 1000);
+    const sync = () => {
+      setRestTimer((prev) => syncRunningTimer(prev, Date.now()));
+    };
+    const handleVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        sync();
+      }
+    };
+    const timerId = setInterval(sync, 250);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', sync);
+      window.addEventListener('pageshow', sync);
+    }
     return () => {
       clearInterval(timerId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', sync);
+        window.removeEventListener('pageshow', sync);
+      }
     };
   }, [restTimer.running]);
 
   useEffect(() => {
-    if (restTimer.completed && !timerMuted) {
-      playRestCompleteTone();
+    if (
+      restTimer.completed &&
+      restTimer.completionId > lastAlertedCompletionIdRef.current
+    ) {
+      lastAlertedCompletionIdRef.current = restTimer.completionId;
+      if (!timerMuted) {
+        playRestCompleteTone();
+      }
     }
-  }, [restTimer.completed, timerMuted]);
+  }, [restTimer.completed, restTimer.completionId, timerMuted]);
 
   const persistSession = (planId: string, week: number, day: number) => {
     try {
@@ -318,13 +469,6 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     }
     void updateLastSelectedSession(planId, week, day);
   };
-
-  const displayUnits: DisplayUnits =
-    profile?.intake?.displayUnits ??
-    profile?.intakeDraft?.displayUnits ??
-    activePlan?.intake.displayUnits ??
-    'imperial';
-  const weightUnit = displayUnits === 'metric' ? 'kg' : 'lbs';
 
   const schedule = useMemo(() => {
     if (!activePlan) return null;
@@ -348,7 +492,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
       const exSets = logRecords[logKey(weekNumber, ex.exerciseId)]?.sets ?? [];
       for (let i = 0; i < ex.sets; i++) {
         const entry = exSets[i];
-        if (entry?.weight.trim() && entry?.reps.trim()) {
+        if (isSetEntryComplete(entry)) {
           filledSets++;
         }
       }
@@ -383,6 +527,53 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     return null;
   };
 
+  const persistSlotSave = (slotKey: string, save: PendingSetSave) => {
+    void patchExerciseLogSet({
+      scope: save.scope,
+      planId: save.planId,
+      weekNumber: save.weekNumber,
+      exerciseId: save.exerciseId,
+      totalSets: save.totalSets,
+      setIndex: save.setIndex,
+      patch: {
+        weight: save.entry.weight,
+        reps: save.entry.reps,
+        weightUnit: save.entry.weightUnit,
+      },
+      updatedAt: new Date().toISOString(),
+    })
+      .then(() => {
+        if (!isMountedRef.current || saveEpochRef.current !== save.epoch) return;
+        if (pendingSavesRef.current.get(slotKey)?.version !== save.version) return;
+        pendingSavesRef.current.delete(slotKey);
+        syncSaveStatus(save.target);
+      })
+      .catch(() => {
+        if (!isMountedRef.current || saveEpochRef.current !== save.epoch) return;
+        const current = pendingSavesRef.current.get(slotKey);
+        if (!current || current.version !== save.version) return;
+        pendingSavesRef.current.set(slotKey, { ...current, status: 'failed' });
+        syncSaveStatus(save.target);
+      });
+  };
+
+  const retryFailedSaves = () => {
+    if (!currentLogTarget) return;
+    const toRetry: Array<[string, PendingSetSave]> = [];
+    for (const [slotKey, save] of pendingSavesRef.current.entries()) {
+      if (save.target === currentLogTarget && save.status === 'failed') {
+        const updated: PendingSetSave = { ...save, status: 'saving' };
+        pendingSavesRef.current.set(slotKey, updated);
+        toRetry.push([slotKey, updated]);
+      }
+    }
+    if (toRetry.length === 0) return;
+    syncSaveStatus(currentLogTarget);
+    for (const [slotKey, save] of toRetry) {
+      persistSlotSave(slotKey, save);
+    }
+  };
+
   const updateSetEntry = (
     exerciseId: string,
     totalSets: number,
@@ -390,48 +581,71 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     patch: Partial<SetLogEntry>,
     restMeta?: { exerciseName: string; restSeconds: number }
   ) => {
-    if (!activePlan) return;
+    if (!activePlan || !logsReady || !currentLogTarget) return;
     const key = logKey(selectedWeek, exerciseId);
-    const prevSets = logRecords[key]?.sets ?? [];
+    const prevSets = logRecordsRef.current[key]?.sets ?? [];
     const current: SetLogEntry[] = Array.from({ length: totalSets }, (_, i) => {
       return prevSets[i] ?? { setNumber: i + 1, weight: '', reps: '' };
     });
 
     const prevEntry = current[setIdx];
-    const wasDone = Boolean(prevEntry.weight.trim() && prevEntry.reps.trim());
+    const wasDone = isSetEntryComplete(prevEntry);
     const nextEntry = {
       ...prevEntry,
       ...patch,
     };
-    const isNowDone = Boolean(nextEntry.weight.trim() && nextEntry.reps.trim());
+    const isNowDone = isSetEntryComplete(nextEntry);
     current[setIdx] = nextEntry;
 
+    const updatedAt = new Date().toISOString();
     const nextRecord: ExerciseLogRecord = {
       scope: activeScope,
       planId: activePlan.id,
       weekNumber: selectedWeek,
       exerciseId,
       sets: current,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     };
 
-    setLogRecords((prev) => ({
-      ...prev,
+    logRecordsRef.current = {
+      ...logRecordsRef.current,
       [key]: nextRecord,
-    }));
+    };
+    setLogRecords(logRecordsRef.current);
 
     if (!wasDone && isNowDone && restMeta && restMeta.restSeconds > 0) {
       unlockTimerAudio();
-      setRestTimer({
+      const durationMs = restMeta.restSeconds * 1000;
+      setRestTimer((prev) => ({
         exerciseName: restMeta.exerciseName,
         totalSeconds: restMeta.restSeconds,
-        remainingSeconds: restMeta.restSeconds,
+        remainingMs: durationMs,
+        endsAt: Date.now() + durationMs,
         running: true,
+        paused: false,
         completed: false,
-      });
+        completionId: prev.completionId,
+      }));
     }
 
-    void saveExerciseLog(nextRecord);
+    const slotKey = `${currentLogTarget}::${selectedWeek}::${exerciseId}::${setIdx}`;
+    const version = ++saveVersionRef.current;
+    const pendingSave: PendingSetSave = {
+      target: currentLogTarget,
+      scope: activeScope,
+      planId: activePlan.id,
+      weekNumber: selectedWeek,
+      exerciseId,
+      totalSets,
+      setIndex: setIdx,
+      entry: nextEntry,
+      version,
+      epoch: saveEpochRef.current,
+      status: 'saving',
+    };
+    pendingSavesRef.current.set(slotKey, pendingSave);
+    syncSaveStatus(currentLogTarget);
+    persistSlotSave(slotKey, pendingSave);
   };
 
   const openCalendar = () => {
@@ -467,7 +681,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         const exSets = logRecords[logKey(selectedWeek, ex.exerciseId)]?.sets ?? [];
         let done = 0;
         for (let i = 0; i < ex.sets; i++) {
-          if (exSets[i]?.weight.trim() && exSets[i]?.reps.trim()) {
+          if (isSetEntryComplete(exSets[i])) {
             done++;
           }
         }
@@ -479,6 +693,21 @@ export const PlanOverviewAndSettingsScreen: React.FC<
       ? Math.round((completedSetsInSession / totalSetsInSession) * 100)
       : 0;
 
+  const otherPlansVolume = useMemo(() => {
+    let priorVolume = 0;
+    for (const rec of otherPlanLogs) {
+      for (const s of rec.sets) {
+        priorVolume += computeSetVolume(
+          s.weight,
+          s.reps,
+          s.weightUnit ?? displayUnits,
+          displayUnits
+        );
+      }
+    }
+    return priorVolume;
+  }, [otherPlanLogs, displayUnits]);
+
   const dayVolume = currentSession
     ? currentSession.exercises.reduce((sum, ex) => {
         const exSets = logRecords[logKey(selectedWeek, ex.exerciseId)]?.sets ?? [];
@@ -486,7 +715,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         for (let i = 0; i < ex.sets; i++) {
           const entry = exSets[i];
           if (entry) {
-            exVol += computeSetVolume(entry.weight, entry.reps);
+            exVol += computeSetVolume(
+              entry.weight,
+              entry.reps,
+              entry.weightUnit ?? displayUnits,
+              displayUnits
+            );
           }
         }
         return sum + exVol;
@@ -496,21 +730,38 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   const activePlanVolume = Object.values(logRecords).reduce((sum, rec) => {
     let recVol = 0;
     for (const s of rec.sets) {
-      recVol += computeSetVolume(s.weight, s.reps);
+      recVol += computeSetVolume(
+        s.weight,
+        s.reps,
+        s.weightUnit ?? displayUnits,
+        displayUnits
+      );
     }
     return sum + recVol;
   }, 0);
 
   const allTimeVolume = otherPlansVolume + activePlanVolume;
+  const displayRemainingSeconds = Math.ceil(restTimer.remainingMs / 1000);
 
   const syncDotColor =
-    syncBadgeState === 'backed_up'
-      ? 'bg-[#34d399]'
-      : syncBadgeState === 'pending_sync'
+    saveStatus === 'failed'
+      ? 'bg-[#fb7185]'
+      : saveStatus === 'saving'
         ? 'bg-[#f59e0b]'
-        : syncBadgeState === 'local_only'
-          ? 'bg-[#78756e]'
-          : 'bg-[#fb7185]';
+        : syncBadgeState === 'backed_up'
+          ? 'bg-[#34d399]'
+          : syncBadgeState === 'pending_sync'
+            ? 'bg-[#f59e0b]'
+            : syncBadgeState === 'local_only'
+              ? 'bg-[#78756e]'
+              : 'bg-[#fb7185]';
+
+  const syncStatusLabel =
+    saveStatus === 'failed'
+      ? 'Unsaved workout edits'
+      : saveStatus === 'saving'
+        ? 'Saving workout edits…'
+        : SYNC_BADGE_LABELS[syncBadgeState];
 
   const today = todayStr();
   const calYear = calMonth.getFullYear();
@@ -587,7 +838,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
 
         <span className="font-mono-tabular inline-flex items-center gap-2 text-[11px] text-[#a8a59e]">
           <span className={`h-2 w-2 shrink-0 rounded-full ${syncDotColor}`} aria-hidden="true" />
-          <span>{SYNC_BADGE_LABELS[syncBadgeState]}</span>
+          <span>{syncStatusLabel}</span>
         </span>
       </div>
 
@@ -717,13 +968,47 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 </div>
               </header>
 
+              {logsState === 'error' && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-3 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] px-3 py-2 text-xs text-[#fb7185]"
+                >
+                  <span>Unable to load saved workout logs. Editing is paused to protect your history.</span>
+                  <button
+                    type="button"
+                    onClick={() => setLogsReloadNonce((n) => n + 1)}
+                    className="shrink-0 font-semibold text-[#fbbf24] underline"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {saveStatus === 'failed' && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-3 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] px-3 py-2 text-xs text-[#fb7185]"
+                >
+                  <span>
+                    Couldn&apos;t save your latest workout edit on this device. Your edit is kept here so you can retry.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={retryFailedSaves}
+                    className="shrink-0 font-semibold text-[#fbbf24] underline"
+                  >
+                    Retry Save
+                  </button>
+                </div>
+              )}
+
               <div className="space-y-3">
                 {currentSession.exercises.map((ex, exIdx) => {
                   const key = logKey(selectedWeek, ex.exerciseId);
                   const exSets = logRecords[key]?.sets ?? [];
                   let completedExSets = 0;
                   for (let i = 0; i < ex.sets; i++) {
-                    if (exSets[i]?.weight.trim() && exSets[i]?.reps.trim()) {
+                    if (isSetEntryComplete(exSets[i])) {
                       completedExSets++;
                     }
                   }
@@ -782,13 +1067,18 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                             weight: '',
                             reps: '',
                           };
-                          const isSetDone = Boolean(
-                            entry.weight.trim() && entry.reps.trim()
-                          );
+                          const isSetDone = isSetEntryComplete(entry);
+                          const weightInvalid =
+                            Boolean(entry.weight.trim()) && !isValidWeightInput(entry.weight);
+                          const repsInvalid =
+                            Boolean(entry.reps.trim()) && !isValidRepsInput(entry.reps);
                           const prevEntry = setIdx > 0 ? exSets[setIdx - 1] : undefined;
                           const canPastePrev = Boolean(
                             prevEntry &&
-                              (prevEntry.weight.trim() || prevEntry.reps.trim())
+                              (prevEntry.weight.trim() || prevEntry.reps.trim()) &&
+                              (!prevEntry.weight.trim() ||
+                                isValidWeightInput(prevEntry.weight)) &&
+                              (!prevEntry.reps.trim() || isValidRepsInput(prevEntry.reps))
                           );
                           const restMeta = {
                             exerciseName: ex.name,
@@ -802,7 +1092,9 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                               className={`grid grid-cols-[32px_1fr_1fr_52px] items-center gap-2 border-t border-l-2 border-white/[0.06] px-4 py-2 transition-[background-color,border-color] duration-150 ${
                                 isSetDone
                                   ? 'border-l-[#34d399] bg-[#10b981]/[0.08]'
-                                  : 'border-l-transparent'
+                                  : weightInvalid || repsInvalid
+                                    ? 'border-l-[#fb7185] bg-[#f43f5e]/[0.06]'
+                                    : 'border-l-transparent'
                               }`}
                             >
                               <span
@@ -820,17 +1112,28 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   ] = el;
                                 }}
                                 aria-label={`${ex.name} Set ${setIdx + 1} weight`}
+                                aria-invalid={weightInvalid || undefined}
                                 type="text"
                                 inputMode="decimal"
                                 enterKeyHint="next"
+                                disabled={!logsReady}
                                 placeholder={`Weight (${weightUnit})`}
-                                value={entry.weight}
+                                value={formatDisplayWeight(
+                                  entry.weight,
+                                  entry.weightUnit,
+                                  displayUnits
+                                )}
                                 onChange={(e) =>
                                   updateSetEntry(
                                     ex.exerciseId,
                                     ex.sets,
                                     setIdx,
-                                    { weight: e.target.value },
+                                    {
+                                      weight: e.target.value,
+                                      weightUnit: e.target.value.trim()
+                                        ? displayUnits
+                                        : undefined,
+                                    },
                                     restMeta
                                   )
                                 }
@@ -843,9 +1146,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   }
                                 }}
                                 className={`font-mono-tabular h-9 w-full rounded-lg border bg-[#121110] px-2 text-[13px] text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none ${
-                                  isSetDone
-                                    ? 'border-[#34d399]/30'
-                                    : 'border-white/[0.08]'
+                                  weightInvalid
+                                    ? 'border-[#fb7185]/60'
+                                    : isSetDone
+                                      ? 'border-[#34d399]/30'
+                                      : 'border-white/[0.08]'
                                 }`}
                               />
 
@@ -856,9 +1161,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   ] = el;
                                 }}
                                 aria-label={`${ex.name} Set ${setIdx + 1} reps`}
+                                aria-invalid={repsInvalid || undefined}
                                 type="text"
                                 inputMode="numeric"
                                 enterKeyHint="next"
+                                disabled={!logsReady}
                                 placeholder={ex.repRange}
                                 value={entry.reps}
                                 onChange={(e) =>
@@ -879,9 +1186,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   }
                                 }}
                                 className={`font-mono-tabular h-9 w-full rounded-lg border bg-[#121110] px-2 text-[13px] text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none ${
-                                  isSetDone
-                                    ? 'border-[#34d399]/30'
-                                    : 'border-white/[0.08]'
+                                  repsInvalid
+                                    ? 'border-[#fb7185]/60'
+                                    : isSetDone
+                                      ? 'border-[#34d399]/30'
+                                      : 'border-white/[0.08]'
                                 }`}
                               />
 
@@ -892,12 +1201,21 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                               ) : canPastePrev && prevEntry ? (
                                 <button
                                   type="button"
-                                  aria-label={`Paste prev (${prevEntry.weight || '0'} x ${
-                                    prevEntry.reps || '0'
-                                  })`}
-                                  title={`Paste prev (${prevEntry.weight || '0'} x ${
-                                    prevEntry.reps || '0'
-                                  })`}
+                                  disabled={!logsReady}
+                                  aria-label={`Paste prev (${
+                                    formatDisplayWeight(
+                                      prevEntry.weight,
+                                      prevEntry.weightUnit,
+                                      displayUnits
+                                    ) || '0'
+                                  } x ${prevEntry.reps || '0'})`}
+                                  title={`Paste prev (${
+                                    formatDisplayWeight(
+                                      prevEntry.weight,
+                                      prevEntry.weightUnit,
+                                      displayUnits
+                                    ) || '0'
+                                  } x ${prevEntry.reps || '0'})`}
                                   onClick={() => {
                                     updateSetEntry(
                                       ex.exerciseId,
@@ -905,6 +1223,9 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                       setIdx,
                                       {
                                         weight: prevEntry.weight,
+                                        weightUnit:
+                                          prevEntry.weightUnit ??
+                                          (prevEntry.weight.trim() ? displayUnits : undefined),
                                         reps: prevEntry.reps,
                                       },
                                       restMeta
@@ -921,6 +1242,16 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                 <span className="font-mono-tabular text-right text-[11px] text-[#78756e]">
                                   —
                                 </span>
+                              )}
+
+                              {(weightInvalid || repsInvalid) && (
+                                <p className="col-span-4 text-[11px] text-[#fb7185]">
+                                  {weightInvalid && repsInvalid
+                                    ? 'Enter a valid weight (number or BW) and whole-number reps.'
+                                    : weightInvalid
+                                      ? 'Enter a valid weight (number or BW).'
+                                      : 'Enter positive whole-number reps.'}
+                                </p>
                               )}
                             </div>
                           );
@@ -1555,7 +1886,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                       ? Math.min(
                           100,
                           Math.round(
-                            (restTimer.remainingSeconds / restTimer.totalSeconds) * 100
+                            (displayRemainingSeconds / restTimer.totalSeconds) * 100
                           )
                         )
                       : 0
@@ -1575,7 +1906,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                         : 'text-[#f0efe9]'
                   }`}
                 >
-                  {formatTimerSeconds(restTimer.remainingSeconds)}
+                  {formatTimerSeconds(displayRemainingSeconds)}
                 </p>
                 <p className="mt-1 truncate text-xs text-[#a8a59e]">
                   {restTimer.completed
@@ -1626,22 +1957,36 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   type="button"
                   onClick={() => {
                     unlockTimerAudio();
+                    const now = Date.now();
                     setRestTimer((prev) => {
-                      if (!prev.running) {
+                      const currentRemMs = getRemainingMs(prev, now);
+                      if (!prev.running && !prev.paused) {
                         const nextTotal = Math.max(15, prev.totalSeconds - 15);
                         return {
                           ...prev,
                           totalSeconds: nextTotal,
-                          remainingSeconds: nextTotal,
+                          remainingMs: nextTotal * 1000,
+                          endsAt: null,
                           completed: false,
                         };
                       }
-                      const nextRem = Math.max(0, prev.remainingSeconds - 15);
+                      const nextRemMs = Math.max(0, currentRemMs - 15_000);
+                      if (nextRemMs === 0) {
+                        return {
+                          ...prev,
+                          remainingMs: 0,
+                          endsAt: null,
+                          running: false,
+                          paused: false,
+                          completed: true,
+                          completionId: prev.completionId + 1,
+                        };
+                      }
                       return {
                         ...prev,
-                        remainingSeconds: nextRem,
-                        running: nextRem > 0,
-                        completed: nextRem === 0,
+                        remainingMs: nextRemMs,
+                        endsAt: prev.running ? now + nextRemMs : null,
+                        completed: false,
                       };
                     });
                   }}
@@ -1653,21 +1998,24 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   type="button"
                   onClick={() => {
                     unlockTimerAudio();
+                    const now = Date.now();
                     setRestTimer((prev) => {
-                      if (!prev.running) {
+                      const currentRemMs = getRemainingMs(prev, now);
+                      if (!prev.running && !prev.paused) {
                         const nextTotal = prev.totalSeconds + 15;
                         return {
                           ...prev,
                           totalSeconds: nextTotal,
-                          remainingSeconds: nextTotal,
+                          remainingMs: nextTotal * 1000,
+                          endsAt: null,
                           completed: false,
                         };
                       }
-                      const nextRem = prev.remainingSeconds + 15;
+                      const nextRemMs = currentRemMs + 15_000;
                       return {
                         ...prev,
-                        totalSeconds: Math.max(prev.totalSeconds, nextRem),
-                        remainingSeconds: nextRem,
+                        remainingMs: nextRemMs,
+                        endsAt: prev.running ? now + nextRemMs : null,
                         completed: false,
                       };
                     });
@@ -1680,27 +2028,46 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   type="button"
                   onClick={() => {
                     unlockTimerAudio();
+                    const now = Date.now();
                     setRestTimer((prev) => {
                       if (prev.running) {
-                        return { ...prev, running: false };
-                      }
-                      if (prev.completed || prev.remainingSeconds === 0) {
+                        const remainingMs = getRemainingMs(prev, now);
                         return {
                           ...prev,
-                          remainingSeconds: prev.totalSeconds,
+                          remainingMs,
+                          endsAt: null,
+                          running: false,
+                          paused: remainingMs > 0,
+                          completed: remainingMs === 0,
+                          completionId:
+                            remainingMs === 0 ? prev.completionId + 1 : prev.completionId,
+                        };
+                      }
+                      if (prev.completed || prev.remainingMs <= 0) {
+                        const durationMs = prev.totalSeconds * 1000;
+                        return {
+                          ...prev,
+                          remainingMs: durationMs,
+                          endsAt: now + durationMs,
                           running: true,
+                          paused: false,
                           completed: false,
                         };
                       }
-                      return { ...prev, running: true, completed: false };
+                      return {
+                        ...prev,
+                        endsAt: now + prev.remainingMs,
+                        running: true,
+                        paused: false,
+                        completed: false,
+                      };
                     });
                   }}
                   className="h-8 rounded-lg bg-[#f59e0b] px-3 text-xs font-semibold text-[#10100f] hover:bg-[#fbbf24]"
                 >
                   {restTimer.running
                     ? 'Pause'
-                    : restTimer.remainingSeconds > 0 &&
-                        restTimer.remainingSeconds < restTimer.totalSeconds
+                    : restTimer.paused
                       ? 'Resume'
                       : 'Start'}
                 </button>
@@ -1709,8 +2076,10 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   onClick={() =>
                     setRestTimer((prev) => ({
                       ...prev,
-                      remainingSeconds: prev.totalSeconds,
+                      remainingMs: prev.totalSeconds * 1000,
+                      endsAt: null,
                       running: false,
+                      paused: false,
                       completed: false,
                     }))
                   }

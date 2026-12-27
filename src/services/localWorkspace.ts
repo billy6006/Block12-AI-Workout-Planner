@@ -74,6 +74,7 @@ export interface SetLogEntry {
   setNumber: number;
   weight: string;
   reps: string;
+  weightUnit?: DisplayUnits;
 }
 
 export interface ExerciseLogRecord {
@@ -243,12 +244,25 @@ export async function saveDisplayUnits(
   displayUnits: DisplayUnits
 ): Promise<void> {
   const db = await getWorkspaceDb();
-  const tx = db.transaction(['profiles', 'plans'], 'readwrite');
+  const tx = db.transaction(['profiles', 'plans', 'exercise_logs'], 'readwrite');
   const profilesStore = tx.objectStore('profiles');
   const plansStore = tx.objectStore('plans');
+  const logsStore = tx.objectStore('exercise_logs');
   const now = new Date().toISOString();
 
-  const existingProfile = await profilesStore.get(scope);
+  const [existingProfile, allPlans, allLogs] = await Promise.all([
+    profilesStore.get(scope),
+    plansStore.index('by_scope').getAll(scope),
+    logsStore.index('by_scope').getAll(scope),
+  ]);
+
+  const activePlan = allPlans.find((plan) => plan.status === 'active');
+  const priorDisplayUnits: DisplayUnits =
+    existingProfile?.intake?.displayUnits ??
+    existingProfile?.intakeDraft?.displayUnits ??
+    activePlan?.intake.displayUnits ??
+    'imperial';
+
   if (existingProfile) {
     await profilesStore.put({
       ...existingProfile,
@@ -271,7 +285,6 @@ export async function saveDisplayUnits(
     });
   }
 
-  const allPlans = await plansStore.index('by_scope').getAll(scope);
   for (const plan of allPlans) {
     if (plan.status === 'active') {
       await plansStore.put({
@@ -279,6 +292,20 @@ export async function saveDisplayUnits(
         intake: { ...plan.intake, displayUnits },
         updatedAt: now,
       });
+    }
+  }
+
+  for (const log of allLogs) {
+    let changed = false;
+    const nextSets = log.sets.map((s) => {
+      if (s.weight.trim() && !s.weightUnit) {
+        changed = true;
+        return { ...s, weightUnit: priorDisplayUnits };
+      }
+      return s;
+    });
+    if (changed) {
+      await logsStore.put({ ...log, sets: nextSets });
     }
   }
 
@@ -542,6 +569,54 @@ export async function listScopeExerciseLogs(
 export async function saveExerciseLog(record: ExerciseLogRecord): Promise<void> {
   const db = await getWorkspaceDb();
   await db.put('exercise_logs', record);
+}
+
+export async function patchExerciseLogSet(params: {
+  scope: WorkspaceScope;
+  planId: string;
+  weekNumber: number;
+  exerciseId: string;
+  totalSets: number;
+  setIndex: number;
+  patch: Partial<SetLogEntry>;
+  updatedAt?: string;
+}): Promise<ExerciseLogRecord> {
+  const db = await getWorkspaceDb();
+  const tx = db.transaction('exercise_logs', 'readwrite');
+  // Prevent a second unhandled rejection when a store request fails and aborts tx.
+  tx.done.catch(() => undefined);
+  const store = tx.objectStore('exercise_logs');
+  const existing = await store.get([
+    params.scope,
+    params.planId,
+    params.weekNumber,
+    params.exerciseId,
+  ]);
+
+  const baseSets = existing?.sets ?? [];
+  const length = Math.max(params.totalSets, baseSets.length, params.setIndex + 1);
+  const nextSets: SetLogEntry[] = Array.from({ length }, (_, i) => {
+    return baseSets[i] ?? { setNumber: i + 1, weight: '', reps: '' };
+  });
+
+  nextSets[params.setIndex] = {
+    ...nextSets[params.setIndex],
+    ...params.patch,
+    setNumber: params.setIndex + 1,
+  };
+
+  const nextRecord: ExerciseLogRecord = {
+    scope: params.scope,
+    planId: params.planId,
+    weekNumber: params.weekNumber,
+    exerciseId: params.exerciseId,
+    sets: nextSets,
+    updatedAt: params.updatedAt ?? new Date().toISOString(),
+  };
+
+  await store.put(nextRecord);
+  await tx.done;
+  return nextRecord;
 }
 
 export async function exportFreeBackupJson(scope: WorkspaceScope): Promise<string> {

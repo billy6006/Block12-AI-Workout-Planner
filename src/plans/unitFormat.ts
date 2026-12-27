@@ -6,6 +6,65 @@ const LBS_PATTERN =
   /\b(\d+(?:\.\d+)?)(?:\s*[-–]\s*(\d+(?:\.\d+)?))?\s*(?:lbs?|pounds?)\b/gi;
 
 const LBS_PER_KG = 2.20462;
+const KG_PER_LB = 0.45359237;
+
+const DECIMAL_WEIGHT_PATTERN = /^\d+(?:[.,]\d+)?$|^[.,]\d+$/;
+const BODYWEIGHT_PATTERN = /^(?:bw|bodyweight)$/i;
+const POSITIVE_INT_PATTERN = /^\d+$/;
+
+export function parseWeightNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!trimmed || !DECIMAL_WEIGHT_PATTERN.test(trimmed)) {
+    return null;
+  }
+  const num = Number(trimmed.replace(',', '.'));
+  return Number.isFinite(num) ? num : null;
+}
+
+export function isValidWeightInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  if (BODYWEIGHT_PATTERN.test(trimmed)) return true;
+  const num = parseWeightNumber(trimmed);
+  return num !== null && num >= 0;
+}
+
+export function isValidRepsInput(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || !POSITIVE_INT_PATTERN.test(trimmed)) return false;
+  return Number(trimmed) > 0;
+}
+
+export function isSetEntryComplete(
+  entry?: { weight: string; reps: string } | null
+): boolean {
+  if (!entry) return false;
+  return isValidWeightInput(entry.weight) && isValidRepsInput(entry.reps);
+}
+
+export function convertWeightValue(
+  value: number,
+  fromUnits: DisplayUnits,
+  toUnits: DisplayUnits
+): number {
+  if (fromUnits === toUnits) return value;
+  return fromUnits === 'imperial' ? value * KG_PER_LB : value / KG_PER_LB;
+}
+
+export function formatDisplayWeight(
+  weight: string,
+  sourceUnits: DisplayUnits | undefined,
+  targetUnits: DisplayUnits
+): string {
+  if (!weight.trim() || !sourceUnits || sourceUnits === targetUnits) {
+    return weight;
+  }
+  const num = parseWeightNumber(weight);
+  if (num === null) {
+    return weight;
+  }
+  return String(Number(convertWeightValue(num, sourceUnits, targetUnits).toFixed(2)));
+}
 
 function roundHalf(value: number): number {
   return Math.round(value * 2) / 2;
@@ -47,13 +106,22 @@ export function formatWorkoutDescriptionUnits(
   });
 }
 
-export function computeSetVolume(weight: string, reps: string): number {
-  const w = parseFloat(weight);
-  const r = parseFloat(reps);
-  if (!Number.isFinite(w) || !Number.isFinite(r) || w <= 0 || r <= 0) {
+export function computeSetVolume(
+  weight: string,
+  reps: string,
+  sourceUnits?: DisplayUnits,
+  targetUnits?: DisplayUnits
+): number {
+  const w = parseWeightNumber(weight);
+  if (w === null || w <= 0 || !isValidRepsInput(reps)) {
     return 0;
   }
-  return w * r;
+  const r = Number(reps.trim());
+  const converted =
+    sourceUnits && targetUnits && sourceUnits !== targetUnits
+      ? convertWeightValue(w, sourceUnits, targetUnits)
+      : w;
+  return converted * r;
 }
 
 export function formatCompactVolume(volume: number): string {
