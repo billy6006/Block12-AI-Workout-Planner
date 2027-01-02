@@ -1,15 +1,16 @@
 import { z } from 'zod';
 import {
   IntakeSchema,
+  PROGRAM_WEEKS,
   SCHEMA_VERSION,
   type Blueprint,
   type Intake,
 } from '@block12/plan-schema';
 
-export const PlanOriginSchema = z.enum(['free_copy_paste', 'pro_ai']);
-export const PlanStatusSchema = z.enum(['active', 'archived']);
+const PlanOriginSchema = z.enum(['free_copy_paste', 'pro_ai']);
+const PlanStatusSchema = z.enum(['active', 'archived']);
 
-export const PlanExerciseSchema = z.object({
+const PlanExerciseSchema = z.object({
   exerciseId: z.string().uuid(),
   name: z.string(),
   sets: z.number().int().min(1).max(8),
@@ -18,15 +19,15 @@ export const PlanExerciseSchema = z.object({
   progressionNote: z.string(),
 });
 
-export const PlanSessionSchema = z.object({
+const PlanSessionSchema = z.object({
   sessionId: z.string().uuid(),
   dayNumber: z.number().int().min(1).max(6),
   focusLabel: z.string(),
   exercises: z.array(PlanExerciseSchema).min(1),
 });
 
-export const PlanWeekSchema = z.object({
-  weekNumber: z.number().int().min(1).max(12),
+const PlanWeekSchema = z.object({
+  weekNumber: z.number().int().min(1).max(PROGRAM_WEEKS),
   phaseName: z.string(),
   sessions: z.array(PlanSessionSchema).min(3).max(6),
 });
@@ -42,17 +43,17 @@ export const PlanDocumentSchema = z.object({
   activatedAt: z.string().datetime(),
   programName: z.string(),
   intake: IntakeSchema,
-  weeks: z.array(PlanWeekSchema).min(1).max(12),
+  weeks: z.array(PlanWeekSchema).length(PROGRAM_WEEKS).refine(
+    (weeks) => weeks.every((week, index) => week.weekNumber === index + 1),
+    'Program weeks must be consecutive and start at week 1.'
+  ),
 });
 
 export type PlanOrigin = z.infer<typeof PlanOriginSchema>;
-export type PlanStatus = z.infer<typeof PlanStatusSchema>;
-export type PlanExercise = z.infer<typeof PlanExerciseSchema>;
 export type PlanSession = z.infer<typeof PlanSessionSchema>;
-export type PlanWeek = z.infer<typeof PlanWeekSchema>;
+type PlanWeek = z.infer<typeof PlanWeekSchema>;
 export type PlanDocument = z.infer<typeof PlanDocumentSchema>;
 
-/** Expands a validated 2-3 phase blueprint into a 4-week immutable plan document with UUIDs. */
 export function stampBlueprintToPlanDocument(
   blueprint: Blueprint,
   intake: Intake,
@@ -85,7 +86,7 @@ export function stampBlueprintToPlanDocument(
     }
   }
 
-  return {
+  return PlanDocumentSchema.parse({
     id: crypto.randomUUID(),
     schemaVersion: SCHEMA_VERSION,
     origin,
@@ -97,21 +98,19 @@ export function stampBlueprintToPlanDocument(
     programName: blueprint.programName,
     intake,
     weeks,
-  };
+  });
 }
 
 const MS_PER_WEEK = 7 * 86_400_000;
 
-/** Computes the clamped program week (1..totalWeeks) from the activation timestamp. */
 export function computeProgramWeek(
   activatedAtIso: string,
-  nowMs: number = Date.now(),
-  totalWeeks: number = 12
+  nowMs: number = Date.now()
 ): number {
   const activatedMs = Date.parse(activatedAtIso);
   if (!Number.isFinite(activatedMs)) {
     return 1;
   }
   const elapsedWeeks = Math.floor((nowMs - activatedMs) / MS_PER_WEEK) + 1;
-  return Math.min(totalWeeks, Math.max(1, elapsedWeeks));
+  return Math.min(PROGRAM_WEEKS, Math.max(1, elapsedWeeks));
 }

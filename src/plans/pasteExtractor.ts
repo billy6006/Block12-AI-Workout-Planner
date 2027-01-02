@@ -7,7 +7,7 @@ import {
 } from '@block12/plan-schema';
 import { BLOCK12_PROMPT_SENTINEL } from './promptBuilder.ts';
 
-export type ExtractErrorCode =
+type ExtractErrorCode =
   | 'too_large'
   | 'unsupported_file_type'
   | 'repasted_prompt'
@@ -16,16 +16,29 @@ export type ExtractErrorCode =
   | 'schema_invalid'
   | 'invariant_invalid';
 
-export type ExtractResult =
+type ExtractResult =
   | { ok: true; blueprint: Blueprint }
   | { ok: false; errorCode: ExtractErrorCode; reasons: string[] };
 
-export type ReadPlanFileResult =
+type ReadPlanFileResult =
   | { ok: true; text: string }
   | { ok: false; errorCode: 'too_large' | 'unsupported_file_type'; reasons: string[] };
 
 const FENCED_BLOCK_REGEX = /```(?:json)?\s*([\s\S]*?)```/gi;
 const VALID_EXTENSIONS = ['.json', '.txt'];
+const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function hasForbiddenKeys(value: unknown, depth = 0): boolean {
+  if (depth > 32 || !value || typeof value !== 'object') return false;
+  if (Array.isArray(value)) {
+    return value.some((item) => hasForbiddenKeys(item, depth + 1));
+  }
+  for (const key of Object.keys(value as Record<string, unknown>)) {
+    if (FORBIDDEN_KEYS.has(key)) return true;
+    if (hasForbiddenKeys((value as Record<string, unknown>)[key], depth + 1)) return true;
+  }
+  return false;
+}
 
 function extractCandidateJson(rawText: string): string | null {
   let longestMatch: string | null = null;
@@ -83,7 +96,6 @@ function hasUnbalancedBraces(text: string): boolean {
   return inString || depth !== 0;
 }
 
-/** Validates extension and byte size before reading an imported plan file. */
 export async function readValidatedPlanFile(file: File): Promise<ReadPlanFileResult> {
   const lowerName = file.name.toLowerCase();
   const hasValidExt = VALID_EXTENSIONS.some((ext) => lowerName.endsWith(ext));
@@ -112,6 +124,13 @@ export async function readValidatedPlanFile(file: File): Promise<ReadPlanFileRes
           reader.onerror = () => reject(reader.error);
           reader.readAsText(file);
         });
+  if (new TextEncoder().encode(text).length > MAX_FREE_IMPORT_BYTES) {
+    return {
+      ok: false,
+      errorCode: 'too_large',
+      reasons: ['That file is larger than 100 KB.'],
+    };
+  }
   return { ok: true, text };
 }
 
@@ -120,9 +139,13 @@ function pickAlias(
   targetKey: string,
   aliases: string[]
 ): unknown {
-  if (obj[targetKey] !== undefined) return obj[targetKey];
+  if (Object.prototype.hasOwnProperty.call(obj, targetKey) && obj[targetKey] !== undefined) {
+    return obj[targetKey];
+  }
   for (const key of aliases) {
-    if (obj[key] !== undefined) return obj[key];
+    if (Object.prototype.hasOwnProperty.call(obj, key) && obj[key] !== undefined) {
+      return obj[key];
+    }
   }
   return undefined;
 }
@@ -178,7 +201,6 @@ function normalizeBlueprintAliases(raw: unknown): unknown {
   };
 }
 
-/** Parses pasted or imported Free AI Workout Text and classifies failures deterministically. */
 export function extractBlueprintFromPaste(
   rawText: string,
   intake: Intake
@@ -224,6 +246,14 @@ export function extractBlueprintFromPaste(
       ok: false,
       errorCode: 'schema_invalid',
       reasons: ['Could not read valid workout plan formatting from the reply.'],
+    };
+  }
+
+  if (hasForbiddenKeys(parsedJson)) {
+    return {
+      ok: false,
+      errorCode: 'schema_invalid',
+      reasons: ['Workout plan contains forbidden keys.'],
     };
   }
 

@@ -1,7 +1,3 @@
--- Block12 Stage 2 RPCs (authenticated sync/quota + service_role private wrappers) & pg_cron cleanup
-
--- 1. Client-facing authenticated RPCs
-
 CREATE OR REPLACE FUNCTION public.get_pro_quota_status()
 RETURNS jsonb
 LANGUAGE plpgsql
@@ -243,7 +239,6 @@ BEGIN
     RETURN pg_catalog.jsonb_build_object('status', 'pro_lapsed');
   END IF;
 
-  -- Check profile monotonic version first
   SELECT sync_version INTO v_prof_current
   FROM public.user_profiles
   WHERE user_id = v_uid
@@ -268,7 +263,6 @@ BEGIN
     WHERE user_id = v_uid AND id = ANY(p_pruned_plan_ids);
   END IF;
 
-  -- Archive previous active plans owned by this user
   UPDATE public.plans
   SET status = 'archived',
       sync_version = sync_version + 1,
@@ -277,7 +271,6 @@ BEGIN
     AND status = 'active'
     AND id <> p_plan_id;
 
-  -- 2. Upsert active plan
   SELECT sync_version INTO v_plan_current
   FROM public.plans
   WHERE id = p_plan_id AND user_id = v_uid
@@ -305,7 +298,6 @@ BEGIN
     WHERE id = p_plan_id AND user_id = v_uid;
   END IF;
 
-  -- 3. Upsert user_profiles pointing to active_plan_id
   IF v_prof_current = 0 THEN
     INSERT INTO public.user_profiles (user_id, active_plan_id, sync_version, profile_data, updated_at)
     VALUES (v_uid, p_plan_id, 1, p_profile_data, pg_catalog.now())
@@ -374,9 +366,6 @@ GRANT EXECUTE ON FUNCTION public.sync_plan_activation(integer, jsonb, uuid, text
 
 REVOKE ALL ON FUNCTION public.sync_plan_delete(uuid) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.sync_plan_delete(uuid) TO authenticated;
-
-
--- 2. service_role-only RPC wrappers for non-exposed private.* tables
 
 CREATE OR REPLACE FUNCTION public.service_get_subscription(p_uid uuid)
 RETURNS jsonb
@@ -754,7 +743,6 @@ BEGIN
     END IF;
   END IF;
 
-  -- Check released failure throttles (max 5/hr, max 10/cycle)
   SELECT
     COALESCE(pg_catalog.count(*) FILTER (WHERE status = 'released' AND created_at >= pg_catalog.now() - interval '1 hour'), 0),
     COALESCE(pg_catalog.count(*) FILTER (WHERE status = 'released' AND period_start >= (p_period_start - interval '5 minutes')), 0)
@@ -870,7 +858,6 @@ BEGIN
 END;
 $$;
 
--- 3. Daily pg_cron TTL purge (when pg_cron extension is installed)
 CREATE OR REPLACE FUNCTION private.run_ttl_cleanup()
 RETURNS void
 LANGUAGE plpgsql

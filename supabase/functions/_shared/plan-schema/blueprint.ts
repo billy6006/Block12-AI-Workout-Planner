@@ -3,7 +3,7 @@ import type { Intake } from './intake.ts';
 
 export const PROGRAM_WEEKS = 4;
 
-export const ExerciseTemplateSchema = z.object({
+const ExerciseTemplateSchema = z.object({
   name: z.string().trim().min(2).max(80),
   sets: z.number().int().min(1).max(8),
   repRange: z.string().trim().min(1).max(24),
@@ -11,13 +11,13 @@ export const ExerciseTemplateSchema = z.object({
   progressionNote: z.string().trim().min(5).max(200),
 });
 
-export const SessionTemplateSchema = z.object({
+const SessionTemplateSchema = z.object({
   dayNumber: z.number().int().min(1).max(6),
   focusLabel: z.string().trim().min(2).max(60),
   exercises: z.array(ExerciseTemplateSchema).min(1).max(10),
 });
 
-export const PhaseTemplateSchema = z.object({
+const PhaseTemplateSchema = z.object({
   startWeek: z.number().int().min(1).max(PROGRAM_WEEKS),
   endWeek: z.number().int().min(1).max(PROGRAM_WEEKS),
   phaseName: z.string().trim().min(2).max(60),
@@ -29,12 +29,9 @@ export const BlueprintSchema = z.object({
   phases: z.array(PhaseTemplateSchema).min(2).max(3),
 });
 
-export type ExerciseTemplate = z.infer<typeof ExerciseTemplateSchema>;
-export type SessionTemplate = z.infer<typeof SessionTemplateSchema>;
-export type PhaseTemplate = z.infer<typeof PhaseTemplateSchema>;
 export type Blueprint = z.infer<typeof BlueprintSchema>;
 
-export type BlueprintValidationResult =
+type BlueprintValidationResult =
   | { ok: true }
   | { ok: false; reasons: string[] };
 
@@ -85,14 +82,12 @@ function transformSchemaNode(
   return out;
 }
 
-/** Converts BlueprintSchema into a Gemini-compatible JSON Schema with Draft 2020-12 keywords stripped. */
 export function normalizeBlueprintJsonSchema(): Record<string, unknown> {
   const raw = z.toJSONSchema(BlueprintSchema) as Record<string, unknown>;
   const defs = (raw['$defs'] ?? raw['definitions'] ?? {}) as Record<string, unknown>;
   return transformSchemaNode(raw, defs) as Record<string, unknown>;
 }
 
-/** Validates 4-week phase contiguity, weekly session counts, and duration calibration bounds. */
 export function validateBlueprintInvariants(
   blueprint: Blueprint,
   intake: Intake

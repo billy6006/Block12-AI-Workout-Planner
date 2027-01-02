@@ -1,16 +1,18 @@
-# Block12 AI Workout Planner — Steps 1 & 2: PWA Auth, Cloud Sync, Stripe Billing & AI 12-Week Program Onboarding
+# Block12 AI Workout Planner — Steps 1 & 2: PWA Auth, Cloud Sync, Stripe Billing & AI 4-Week Program Onboarding
 
 **Author:** billy6006
 **Date:** 2026-12-09
-**Status:** Approved
+**Status:** Original approval retained for historical reference. The B12-03 owner decision supersedes guest access and the link between workspace ownership and Pro status.
+
+> **Account policy** — Require an email and password account for both Free and Pro. Every signed-in user works in their own account workspace. Preserve local history across sign-out and keep legacy guest data separate until explicitly migrated. The original guest flows and sign-out clearing instructions below describe the earlier design. See ROADMAP.md, Phase 2A, and PROGRESS.md section 59.
 
 ## Overview & Goals
 
-Block12 AI Workout Planner is a mobile-friendly, installable Progressive Web App (PWA) hosted on **Cloudflare Pages** using React 19, TypeScript, Vite 6, and Tailwind CSS v4 (`vite-plugin-pwa`). It guides lifters through a 9-step onboarding intake to build an individualized 12-week resistance training program across iOS, Android, and desktop browsers.
+Block12 AI Workout Planner is a mobile-friendly, installable Progressive Web App (PWA) hosted on **Cloudflare Pages** using React 19, TypeScript, Vite 6, and Tailwind CSS v4 (`vite-plugin-pwa`). It guides lifters through a 9-step onboarding intake to build an individualized 4-week resistance training program across iOS, Android, and desktop browsers.
 
-This design specifies **Steps 1 & 2** end-to-end: offline-first workspace storage, Supabase account authentication, Cloud Backup and Restore, monthly Stripe billing, and Free vs. Pro AI plan onboarding. Workout session logging (`workout_logs`, set/rep tracking, and post-workout sync) is explicitly deferred to **Step 3**; Step 2 ends once a validated 2–3 phase blueprint is stamped into a 12-week plan document and activated.
+This design specifies **Steps 1 & 2** end-to-end: offline-first workspace storage, Supabase account authentication, Cloud Backup and Restore, monthly Stripe billing, and Free vs. Pro AI plan onboarding. Workout session logging (`workout_logs`, set/rep tracking, and post-workout sync) is explicitly deferred to **Step 3**; Step 2 ends once a validated 2–3 phase blueprint is stamped into a 4-week plan document and activated.
 
-*   **Zero-account offline Free Copy-Paste tier:** Visitors complete the entire 9-step intake and generate, import, preview, and activate 12-week programs offline inside browser `IndexedDB` without creating an account, incurring zero backend calls or database cost.
+*   **Zero-account offline Free Copy-Paste tier:** Visitors complete the entire 9-step intake and generate, import, preview, and activate 4-week programs offline inside browser `IndexedDB` without creating an account, incurring zero backend calls or database cost.
 *   **Pro Stripe tier (One-Tap AI + Cloud Backup & Restore):** Verified users purchase a monthly **Stripe** subscription to unlock multi-device Cloud Backup/Restore in Supabase Postgres and One-Tap AI generation via Gemini 2.5 Flash (up to **3 plans per Stripe billing cycle**).
 *   **Consistent offline-first PWA architecture:** Browser `IndexedDB` stores `profiles` and `plans` symmetrically with Supabase Postgres `JSONB` tables, backed by a Service Worker app-shell cache with zero external CDN imports in `dist/`.
 *   **Safe quota, cancellation, and account deletion guarantees:** AI generation credits are protected by a 180-second atomic Postgres lease with failed-attempt rate limiting, returning users get an explicit merge picker when cloud and local plans diverge, and deleting an account automatically cancels any active Stripe subscription before purging Supabase Auth and user data.
@@ -34,7 +36,7 @@ None — all Step 1 & 2 architecture, hosting (Cloudflare Pages), and billing (S
 
 *   **Given:** A new visitor opens the Block12 PWA with no account. Once the PWA shell is cached, Block12 needs no network connection for onboarding; internet access is needed only in the external AI chat app.
 *   **When:** The visitor bypasses `"Already have an account? Sign in"`, completes the 9-screen intake (reloading the browser tab mid-way), copies the generated prompt into an external AI chatbot, returns, taps `"Paste from Clipboard"` (or pastes into the text box and uses `"Copy Fix Prompt"` once if the chatbot added invalid formatting), and taps `"Activate Plan"` on Plan Preview.
-*   **Then:** Prior intake answers persist across page reloads in `IndexedDB` (`guest` scope), the pasted 2–3 phase blueprint is validated and stamped once into 12 immutable weeks with stable UUIDs, the plan becomes active locally, and the header badge shows `"Saved on this device only"` with zero network requests to Supabase.
+*   **Then:** Prior intake answers persist across page reloads in `IndexedDB` (`guest` scope), the pasted 2–3 phase blueprint is validated and stamped once into 4 immutable weeks with stable UUIDs, the plan becomes active locally, and the header badge shows `"Saved on this device only"` with zero network requests to Supabase.
 
 ### CUJ 2: Free User Upgrades to Pro, Verifies Email via OTP, Subscribes via Stripe, and Generates a One-Tap AI Plan
 
@@ -46,7 +48,7 @@ None — all Step 1 & 2 architecture, hosting (Cloudflare Pages), and billing (S
 
 *   **Given:** A returning user with an existing Supabase account opens Block12 on a second phone or browser, creates a local `guest` plan, and taps `"Already have an account? Sign in"`.
 *   **When:** The user signs in with email and password and the client queries `public.get_pro_quota_status()` (triggering `stripe-billing` reconciliation once if status is `'none'`) while inspecting local `guest` state.
-*   **Then:** If `status` is `'active'` or `'in_grace_period'` and `has_active_cloud_data` is true, the app displays a 2-option merge picker (`"Keep Cloud Plan (Week X of 12)"` vs. `"Keep Local Plan on This Device"`), preserves both plans by archiving the unselected plan, and loads the selected workspace into `users/${userId}`. If `status` is `'expired'` (Canceled Pro), sign-in skips Cloud Restore without overwriting `guest`, preserves local `guest` access, and displays `"Cloud backup paused — renew Pro to sync & restore"`.
+*   **Then:** If `status` is `'active'` or `'in_grace_period'` and `has_active_cloud_data` is true, the app displays a 2-option merge picker (`"Keep Cloud Plan (Week X of 4)"` vs. `"Keep Local Plan on This Device"`), preserves both plans by archiving the unselected plan, and loads the selected workspace into `users/${userId}`. If `status` is `'expired'` (Canceled Pro), sign-in skips Cloud Restore without overwriting `guest`, preserves local `guest` access, and displays `"Cloud backup paused — renew Pro to sync & restore"`.
 
 ### CUJ 4: Canceled Pro User Finishes Active Plan Offline and Either Renews or Deletes Account
 
@@ -71,7 +73,7 @@ flowchart TD
     subgraph client["Browser PWA (Cloudflare Pages / React 19 / Vite 6 / Tailwind v4)"]
         ui["Intake, Plan Preview, Auth & /delete-account UI"]
         sw["Service Worker Offline App Shell (vite-plugin-pwa)"]
-        zod["Shared Zod v4 ESM Schema & 12-Week Stamper"]
+        zod["Shared Zod v4 ESM Schema & 4-Week Stamper"]
         idb["Partitioned IndexedDB (guest vs. users/${userId})"]
         outbox["Ordered Sync Outbox"]
     end
@@ -122,7 +124,7 @@ All local client data lives in one browser **`IndexedDB`** database (`block12_wo
 Object stores mirror cloud aggregate boundaries (`workout_logs` deferred to Step 3):
 
 *   `profiles`: `keyPath: 'scope'`; stores step-persisted `intakeDraft` or validated `intake`, `activePlanId`, `syncVersion`, and `schemaVersion`.
-*   `plans`: `keyPath: ['scope', 'id']` (plus `by_scope` index); stores stamped immutable 12-week plan documents (`{ ...plan, scope }`) with `syncVersion`.
+*   `plans`: `keyPath: ['scope', 'id']` (plus `by_scope` index); stores stamped immutable 4-week plan documents (`{ ...plan, scope }`) with `syncVersion`.
 *   `outbox`: Auto-incrementing pending sync queue items (`upsert_profile`, `upsert_plan`, `activate_plan`, `delete_plan`) indexed by `scope`, plus `status` (`'pending' | 'dead_letter'`).
 *   `in_flight_generation`: `keyPath: 'scope'`; persisted *before* dispatching `POST /functions/v1/generate-plan` with `idempotencyKey`, `requestId`, and `expiresAt` so tab refreshes or network drops recover within the 15-minute server replay window. Preserved across offline cold boots and cleared on writing `pending_preview`, hitting a terminal non-network error, or passing 15-minute expiry.
 *   `pending_preview`: `keyPath: 'scope'`; stores the HTTP 200 validated blueprint immediately upon receipt *before* navigating to Plan Preview.
@@ -134,7 +136,7 @@ Object stores mirror cloud aggregate boundaries (`workout_logs` deferred to Step
 *   **Email verification *before* checkout (`enable_confirmations = true`):** Custom SMTP uses a paid provider (clearing Resend's 100/day ceiling before public launch) alongside configured Supabase Auth `[auth.rate_limit]` bounds. Both signup confirmation and password recovery issue 6-digit OTPs verified in-app via `verifyOtp()`, eliminating cross-tab redirect issues and guaranteeing verified emails before Stripe Checkout opens (with an unauthenticated `"Wrong email? Edit & resend"` action returning to the signup form before verification). Cloudflare Turnstile (`[auth.captcha] enabled = true`) protects signup, sign-in, OTP resend, and password reset endpoints uniformly across `/auth` and `/delete-account`.
 *   **Workspace transition rules:**
     *   **Guest to new Pro sign-up:** Promotes `guest` only *after* Stripe Checkout completes and `private.subscriptions` reflects `'active'` (abandoned checkouts stay in local `guest` with options to retry checkout, sign out, or delete the unpaid account). Promotion copies `guest` profile and plans into `users/${userId}` inside one `IndexedDB` transaction, sets `promotion_complete = true`, deletes `guest`, and enqueues cloud sync.
-    *   **Returning Pro sign-in with local guest data:** Sign-in queries `public.get_pro_quota_status()` first. If `status === 'none'` (never-hydrated user), the client calls `reconcileSubscription()` once and re-checks. If `status === 'expired'` (Canceled Pro), the client bypasses Cloud Restore, preserves `guest`, and displays `"Cloud backup paused — renew Pro to sync & restore"`. If `status` is `'active'` or `'in_grace_period'` and cloud data exists alongside non-empty `guest` data, the app presents a 2-option picker (`"Keep Cloud Plan (Week X of 12)"` vs. `"Keep Local Plan on This Device"`): `"Keep Cloud Plan"` archives local plans alongside cloud state via `'upsert_plan'` while loading cloud's active plan; `"Keep Local Plan"` first fetches cloud `user_profiles.sync_version` and archives existing cloud active plans before flushing `'activate_plan'` so monotonic checks never conflict.
+    *   **Returning Pro sign-in with local guest data:** Sign-in queries `public.get_pro_quota_status()` first. If `status === 'none'` (never-hydrated user), the client calls `reconcileSubscription()` once and re-checks. If `status === 'expired'` (Canceled Pro), the client bypasses Cloud Restore, preserves `guest`, and displays `"Cloud backup paused — renew Pro to sync & restore"`. If `status` is `'active'` or `'in_grace_period'` and cloud data exists alongside non-empty `guest` data, the app presents a 2-option picker (`"Keep Cloud Plan (Week X of 4)"` vs. `"Keep Local Plan on This Device"`): `"Keep Cloud Plan"` archives local plans alongside cloud state via `'upsert_plan'` while loading cloud's active plan; `"Keep Local Plan"` first fetches cloud `user_profiles.sync_version` and archives existing cloud active plans before flushing `'activate_plan'` so monotonic checks never conflict.
     *   **Sign-out:** If `outbox` has pending items, prompt `"Sync now"` / `"Sign out anyway"` / `"Cancel"`. Completing sign-out calls `supabase.auth.signOut({ scope: 'local' })` and clears the active `users/${userId}` IndexedDB records so shared browsers never cross-contaminate health data.
 
 ### 4. Ordered Sync Outbox, Cloud Restore, and Postgres `JSONB` Symmetry
@@ -158,7 +160,7 @@ Three user-facing tables reside in `public` with Pro-gated RLS, while five backe
 | Schema & Table | Key Columns & Types | Constraints & Cascade Rules | Purpose |
 | :--- | :--- | :--- | :--- |
 | `public.user_profiles` | `user_id` (`uuid` PK), `active_plan_id` (`uuid` nullable), `sync_version` (`int`), `profile_data` (`jsonb`), `updated_at` (`timestamptz`) | FK `user_id -> auth.users(id) ON DELETE CASCADE`; FK `active_plan_id -> plans(id) ON DELETE SET NULL`; `octet_length(profile_data::text) <= 262144` | Cloud mirror of local profile & intake |
-| `public.plans` | `id` (`uuid` PK), `user_id` (`uuid`), `origin` (`free_copy_paste` \| `pro_ai`), `status` (`active` \| `archived`), `sync_version` (`int`), `schema_version` (`int`), `plan_data` (`jsonb`), `created_at` (`timestamptz`), `updated_at` (`timestamptz`) | FK `user_id -> auth.users(id) ON DELETE CASCADE`; `octet_length(plan_data::text) <= 262144`; max 20 rows per `user_id` trigger | Cloud mirror of stamped 12-week plans |
+| `public.plans` | `id` (`uuid` PK), `user_id` (`uuid`), `origin` (`free_copy_paste` \| `pro_ai`), `status` (`active` \| `archived`), `sync_version` (`int`), `schema_version` (`int`), `plan_data` (`jsonb`), `created_at` (`timestamptz`), `updated_at` (`timestamptz`) | FK `user_id -> auth.users(id) ON DELETE CASCADE`; `octet_length(plan_data::text) <= 262144`; max 20 rows per `user_id` trigger | Cloud mirror of stamped 4-week plans |
 | `public.plan_reports` | `id` (`uuid` PK), `user_id` (`uuid` nullable), `plan_id` (`uuid` nullable), `reason_code` (`unsafe_exercise` \| `broken_structure` \| `wrong_equipment` \| `other`), `note` (`text <= 500`), `schema_version` (`int`), `created_at` (`timestamptz`) | FK `user_id -> auth.users(id) ON DELETE SET NULL`; no FK on `plan_id`; max 10 inserts per `user_id` per 24h trigger; Pro RLS `INSERT` only | Pro AI output moderation audit log |
 | `private.subscriptions` | `user_id` (`uuid` PK), `stripe_customer_id` (`text` nullable), `stripe_subscription_id` (`text` nullable), `status` (`active` \| `in_grace_period` \| `expired`), `cancel_at_period_end` (`bool`), `period_start` (`timestamptz` nullable), `period_end` (`timestamptz` nullable), `effective_expires_at` (`timestamptz` nullable), `billing_root_hash` (`text` nullable), `last_event_created` (`bigint`), `synced_at` (`timestamptz` nullable) | FK `user_id -> auth.users(id) ON DELETE CASCADE`; negative cache (`status = 'expired'`, `synced_at = now()`) enforces 60s Stripe reconcile cooldown | Authoritative Stripe subscription cache |
 | `private.pro_quota_reservations` | `id` (`uuid` PK), `billing_root_hash` (`text`), `period_start` (`timestamptz`), `period_end` (`timestamptz`), `idempotency_key` (`text UNIQUE`), `status` (`reserved` \| `committed` \| `released`), `lease_expires_at` (`timestamptz`), `created_at` (`timestamptz`) | Pseudonymized (zero direct PII); **not** cascaded on user deletion; `UNIQUE (idempotency_key)`; 180s lease expiry; purged by `pg_cron` 7 days past `period_end` | Atomic 3-plan cycle counter and `'released'` failure rate-limit log tied to Stripe subscription |
@@ -228,12 +230,12 @@ sequenceDiagram
 
 ### 7. Shared Contract, 2–3 Phase Blueprint Stamping, and Free Copy-Paste Fix-Prompt Recovery
 
-*   **Shared zero-DOM ESM contract vs. client-only modules:** One zero-DOM Zod v4 module directory lives inside `supabase/functions/_shared/plan-schema/` (so Supabase Edge Runtime Docker containers mount it natively and Vite aliases `@block12/plan-schema` directly to it). It holds strictly `IntakeSchema`, `BlueprintSchema`, `normalizeBlueprintJsonSchema()`, `validateBlueprintInvariants()`, and `SCHEMA_VERSION = 1`. Client-only 12-week stamping (`src/plans/planDocument.ts`), prompt builders (`src/plans/promptBuilder.ts`), and Free Copy-Paste parser (`src/plans/pasteExtractor.ts`) live in `src/plans/` so Deno never imports browser code.
-*   **Compact phases & once-at-save stamping:** AI outputs 2–3 multi-week phases (`sessions` + plain-text `progressionNote` strings). On `"Activate Plan"`, `stampBlueprintToPlanDocument()` expands phases once into 12 immutable weeks with stable UUIDs and archives any prior active plan.
+*   **Shared zero-DOM ESM contract vs. client-only modules:** One zero-DOM Zod v4 module directory lives inside `supabase/functions/_shared/plan-schema/` (so Supabase Edge Runtime Docker containers mount it natively and Vite aliases `@block12/plan-schema` directly to it). It holds strictly `IntakeSchema`, `BlueprintSchema`, `normalizeBlueprintJsonSchema()`, `validateBlueprintInvariants()`, and `SCHEMA_VERSION = 1`. Client-only 4-week stamping (`src/plans/planDocument.ts`), prompt builders (`src/plans/promptBuilder.ts`), and Free Copy-Paste parser (`src/plans/pasteExtractor.ts`) live in `src/plans/` so Deno never imports browser code.
+*   **Compact phases & once-at-save stamping:** AI outputs 2–3 multi-week phases (`sessions` + plain-text `progressionNote` strings). On `"Activate Plan"`, `stampBlueprintToPlanDocument()` expands phases once into 4 immutable weeks with stable UUIDs and archives any prior active plan.
 *   **Free Copy-Paste UX & recovery:**
     *   Primary UI labels say `"AI Workout Text"` instead of `"JSON"` or `"markdown fences"`, placing `.json`/`.txt` upload behind `"Import a saved plan file"`.
     *   Prompts embed sentinel `[BLOCK12_PROMPT_V1]` inside instructions (and tell the AI not to echo that marker) so pasting back the unedited prompt classifies reliably as `repasted_prompt` before JSON block extraction runs.
-    *   Parser caps UTF-8 size at **102,400 bytes**, strips chatter and markdown fences, validates Zod + contiguous Week 1–12 invariants, offers 1-tap **`"Copy Fix Prompt"`** (`"Paste this fix message into the SAME chat."`), and reveals `"Start a fresh chat"` / `"Try another AI app"` after 2 failed fix-prompt attempts. Reporting a Free plan discards locally without calling Postgres.
+    *   Parser caps UTF-8 size at **102,400 bytes**, strips chatter and markdown fences, validates Zod + contiguous Week 1–4 invariants, offers 1-tap **`"Copy Fix Prompt"`** (`"Paste this fix message into the SAME chat."`), and reveals `"Start a fresh chat"` / `"Try another AI app"` after 2 failed fix-prompt attempts. Reporting a Free plan discards locally without calling Postgres.
 
 ### 8. Unified Account Deletion (`delete-account` Edge Function + `/settings` & `/delete-account` Route)
 
@@ -304,7 +306,7 @@ Built mobile-first (`360px`–`430px` primary thumb layout scaling cleanly to ta
 
 *   **Pros:** Tiny 1-week output or automated math rules.
 *   **Cons:** 1-week templates lack periodization, while a progression DSL adds parser/rounding edge cases.
-*   **Reason for Rejection:** Replaced by 2–3 multi-week phases stamped once into 12 immutable weeks with plain-text progression notes.
+*   **Reason for Rejection:** Replaced by 2–3 multi-week phases stamped once into 4 immutable weeks with plain-text progression notes.
 
 ### Alternative 10: 10 Plans/Month Cap and UTC Calendar Reset
 
@@ -320,7 +322,7 @@ Built mobile-first (`360px`–`430px` primary thumb layout scaling cleanly to ta
 
 *   **Gemini 2.5 Flash token & cost budget:** With `thinkingBudget: 0` and `maxOutputTokens: 8192` (pricing ~\$0.30 / 1M input, ~\$2.50 / 1M output), a 2–3 phase blueprint averages ~1,200 input / ~3,500 output tokens (~\$0.01–\$0.02/plan). Capped at 3 committed + 10 `'released'` attempts per cycle, worst-case AI spend is ~\$0.28/subscriber/month.
 *   **Infrastructure baseline:** Cloudflare Pages Free (\$0/month unlimited static bandwidth) + Stripe standard processing (2.9% + \$0.30) + **Supabase Pro (\$25/month)** pre-launch (needed to avoid 7-day Free inactivity pauses) + paid SMTP tier (clearing Resend's 100/day free cap).
-*   **Postgres storage budget:** Each 12-week plan averages ~15–35 KB (`262,144` byte row `CHECK` limit). At 20 plans/user, typical storage is ~0.7 MB/user (~10,000+ subscribers within Supabase Pro's 8 GB base storage before auto-scaling at 70% alert).
+*   **Postgres storage budget** — Measure representative four-week plans against the 262,144-byte row limit and the 20-plan account limit.
 
 ### Failure Modes and Mitigations
 
@@ -432,20 +434,20 @@ Files are ordered across **Stage 1 (Offline-First Free PWA, Shared Contract, Ind
 *   **Proposed Changes**:
     *   Define `ExerciseTemplateSchema`: `name` (`min(2).max(80)`), `sets` (`int().min(1).max(8)`), `repRange` (`string().trim().regex(/^[1-9]\d?(?:-[1-9]\d?)?$/).max(16)` refined so upper bound `>=` lower bound when dashed), `restSeconds` (`int().min(30).max(300)`), `progressionNote` (`string().trim().min(5).max(200)`).
     *   Define `SessionTemplateSchema`: `dayNumber` (`int().min(1).max(6)`), `focusLabel` (`min(2).max(60)`), `exercises` (`array(ExerciseTemplateSchema).min(1).max(10)`).
-    *   Define `PhaseTemplateSchema`: `startWeek` (`1..12`), `endWeek` (`1..12`), `phaseName` (`min(2).max(60)`), `sessions` (`array(SessionTemplateSchema).min(3).max(6)`).
+    *   Define `PhaseTemplateSchema`: `startWeek` (`1..4`), `endWeek` (`1..4`), `phaseName` (`min(2).max(60)`), `sessions` (`array(SessionTemplateSchema).min(3).max(6)`).
     *   Define `BlueprintSchema`: `programName` (`min(3).max(80)`), `phases` (`array(PhaseTemplateSchema).min(2).max(3)`).
     *   Define `normalizeBlueprintJsonSchema()`: calls `z.toJSONSchema(BlueprintSchema)` and recursively strips `$schema`, `additionalProperties`, `propertyNames`, and `default`, rewrites `exclusiveMinimum`/`exclusiveMaximum` to `minimum`/`maximum`, and inlines `$defs`/`$ref` references so Gemini 2.5 Flash `responseJsonSchema` accepts the resulting JSON Schema.
     *   Define `validateBlueprintInvariants(blueprint, intake)` returning `{ ok: true } | { ok: false, reasons: string[] }`:
-        1. Contiguous Weeks 1–12 check: `phases[0].startWeek === 1`, `phases[last].endWeek === 12`, `phases[i].endWeek + 1 === phases[i + 1].startWeek`, and `startWeek <= endWeek`.
+        1. Contiguous Weeks 1–4 check: `phases[0].startWeek === 1`, `phases[last].endWeek === 4`, `phases[i].endWeek + 1 === phases[i + 1].startWeek`, and `startWeek <= endWeek`.
         2. Matching `sessions.length === intake.trainingDaysPerWeek` per phase and sequential `dayNumber` `1..trainingDaysPerWeek`.
         3. Duration calibration per session: if `sessionLengthMinutes === 30`, require `2 <= exercises.length <= 5` and `6 <= sum(sets) <= 15`; if `sessionLengthMinutes === 60`, require `4 <= exercises.length <= 8` and `12 <= sum(sets) <= 26`.
 
 ##### 11. `src/plans/planDocument.ts` (Create — Stage 1)
 
-*   **Type / Scope**: Client-only 12-week plan document schema, stamper, and week calculator
+*   **Type / Scope**: Client-only 4-week plan document schema, stamper, and week calculator
 *   **Proposed Changes**:
-    *   Define `PlanExerciseSchema`, `PlanSessionSchema`, `PlanWeekSchema`, and `PlanDocumentSchema` (`id`, `schemaVersion: 1`, `origin`, `status`, `syncVersion`, `createdAt`, `updatedAt`, `activatedAt`, `programName`, `intake`, `weeks[12]`).
-    *   Implement `stampBlueprintToPlanDocument(blueprint, intake, origin, nowIso)` generating Weeks 1–12 once with `crypto.randomUUID()` IDs and `syncVersion = 0`, and `computeProgramWeek(activatedAtIso, nowMs = Date.now())` returning `Math.min(12, Math.max(1, Math.floor((nowMs - Date.parse(activatedAtIso)) / (7 * 86_400_000)) + 1))`.
+    *   Define `PlanExerciseSchema`, `PlanSessionSchema`, `PlanWeekSchema`, and `PlanDocumentSchema` (`id`, `schemaVersion: 1`, `origin`, `status`, `syncVersion`, `createdAt`, `updatedAt`, `activatedAt`, `programName`, `intake`, `weeks[4]`).
+    *   Implement `stampBlueprintToPlanDocument(blueprint, intake, origin, nowIso)` generating Weeks 1–4 once with `crypto.randomUUID()` IDs and `syncVersion = 0`, and `computeProgramWeek(activatedAtIso, nowMs = Date.now())` returning `Math.min(4, Math.max(1, Math.floor((nowMs - Date.parse(activatedAtIso)) / (7 * 86_400_000)) + 1))`.
 
 ##### 12. `src/plans/promptBuilder.ts` (Create — Stage 1)
 
@@ -500,17 +502,17 @@ Files are ordered across **Stage 1 (Offline-First Free PWA, Shared Contract, Ind
 
 ##### 19. `src/screens/PlanPreviewScreen.tsx` & `src/screens/PlanOverviewAndSettingsScreen.tsx` (Create — Stage 1; Modify — Stage 2)
 
-*   **Type / Scope**: Ephemeral blueprint preview, active 12-week overview shell, and Settings UI
+*   **Type / Scope**: Ephemeral blueprint preview, active 4-week overview shell, and Settings UI
 *   **Proposed Changes**:
     *   `PlanPreviewScreen.tsx`: Display 2–3 phases, plain-text `progressionNote` strings, `"Not medical advice"` caption, `"Activate Plan"`, `"Discard"`, and `"Report / Flag Plan"` (local discard in Free mode; Stage 2 extends to Pro `plan_reports` submission).
-    *   `PlanOverviewAndSettingsScreen.tsx`: Render `/plan` (12-week active plan `Week X of 12` shell, archived list with `"Delete archived plan"` and new-plan action) and `/settings` (`"Saved on this device only"` badge, `"Export local backup (.json)"`, `"Clear local data"` in Free mode; Stage 2 extends with Sync controls, Stripe Customer Portal, Diagnostics, and `/delete-account`).
+    *   `PlanOverviewAndSettingsScreen.tsx`: Render `/plan` (4-week active plan `Week X of 4` shell, archived list with `"Delete archived plan"` and new-plan action) and `/settings` (`"Saved on this device only"` badge, `"Export local backup (.json)"`, `"Clear local data"` in Free mode; Stage 2 extends with Sync controls, Stripe Customer Portal, Diagnostics, and `/delete-account`).
 
 ##### 20. `src/test/setup.ts`, `supabase/functions/_shared/plan-schema/tests/schema.test.ts`, `supabase/functions/_shared/plan-schema/tests/deno_compat.test.ts` (Create — Stage 1)
 
 *   **Type / Scope**: Stage 1 Vitest setup and shared Zod v4 Vitest + Deno unit tests
 *   **Proposed Changes**:
     *   `src/test/setup.ts`: Import `'fake-indexeddb/auto'` and `'@testing-library/jest-dom/vitest'`; run `afterEach(async () => { cleanup(); localStorage.clear(); window.history.replaceState({}, '', '/'); await closeWorkspaceDb(); await deleteWorkspaceDb(); })`.
-    *   `schema.test.ts` & `deno_compat.test.ts`: Verify `IntakeSchema` bounds (`cmToFeetInches` rollover, `'bodyweight_only'` exclusivity), `BlueprintSchema` (`repRange` ordering), `normalizeBlueprintJsonSchema()`, and `validateBlueprintInvariants()` (`Week 1..12`, `trainingDaysPerWeek`, `30 min`/`60 min` set/exercise bounds) in Node and Deno.
+    *   `schema.test.ts` & `deno_compat.test.ts`: Verify `IntakeSchema` bounds (`cmToFeetInches` rollover, `'bodyweight_only'` exclusivity), `BlueprintSchema` (`repRange` ordering), `normalizeBlueprintJsonSchema()`, and `validateBlueprintInvariants()` (`Week 1..4`, `trainingDaysPerWeek`, `30 min`/`60 min` set/exercise bounds) in Node and Deno.
 
 ##### 21. `src/plans/__tests__/plans.test.ts`, `src/services/__tests__/localWorkspace.test.ts`, `src/screens/__tests__/stage1Onboarding.test.tsx` (Create — Stage 1)
 
@@ -690,5 +692,5 @@ Files are ordered across **Stage 1 (Offline-First Free PWA, Shared Contract, Ind
 *   **Test Coverage Requirement:**
     *   Minimum **85% branch coverage** enforced via `npm run test:coverage` on `supabase/functions/_shared/plan-schema/`, `src/plans/`, `src/services/localWorkspace.ts`, `src/services/syncOutbox.ts`, and via `npm run test:deno:unit` (`check_coverage.ts`) on `supabase/functions/_shared/runtime.ts`, `supabase/functions/generate-plan/handler.ts`, `supabase/functions/stripe-billing/handler.ts`, `supabase/functions/stripe-webhook/handler.ts`, and `supabase/functions/delete-account/handler.ts`. (Postgres SQL RLS, triggers, and RPCs are verified via `edge_functions.test.ts`.)
 *   **E2E / Staging Verification (Staged):**
-    *   **Stage 1 (Offline Free PWA):** Load Cloudflare Pages preview / `vite preview` in mobile Chrome/Safari responsive mode, cache Service Worker, switch DevTools to Offline, complete 9-step intake (refreshing browser tab mid-intake to confirm draft recovery), run Free Copy-Paste (`[BLOCK12_PROMPT_V1]` rejection + `"Copy Fix Prompt"` + fresh-chat fallback after 2 failed fix-prompt attempts + file import), activate 12-week plan, and verify JSON export + `"Clear local data"`.
+    *   **Stage 1 (Offline Free PWA):** Load Cloudflare Pages preview / `vite preview` in mobile Chrome/Safari responsive mode, cache Service Worker, switch DevTools to Offline, complete 9-step intake (refreshing browser tab mid-intake to confirm draft recovery), run Free Copy-Paste (`[BLOCK12_PROMPT_V1]` rejection + `"Copy Fix Prompt"` + fresh-chat fallback after 2 failed fix-prompt attempts + file import), activate 4-week plan, and verify JSON export + `"Clear local data"`.
     *   **Stage 2 (Pro, Stripe Billing & Deletion):** Run `supabase db reset`; test Stripe test-mode Checkout -> `/pro/success?session_id=...` reconcile + signed webhook -> Pro One-Tap Gemini generation -> concurrent 4-request lease stress test -> Customer Portal cancellation -> account deletion verifying Stripe subscription auto-cancellation and Postgres cascade on both `/settings` and Turnstile-protected `/delete-account`.

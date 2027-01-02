@@ -1,18 +1,15 @@
 import React from 'react';
-import { useAppStore } from '../state/appStore.tsx';
 import { AuthScreen } from './AuthScreens.tsx';
 
-export interface WelcomeScreenProps {
-  showAuth?: boolean;
-  onSignInClick?: () => void;
+interface WelcomeScreenProps {
+  authConfigured?: boolean;
+  subscriptionMode?: boolean;
 }
 
 export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
-  showAuth = false,
-  onSignInClick,
+  authConfigured = true,
+  subscriptionMode = false,
 }) => {
-  const { navigate } = useAppStore();
-
   return (
     <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center space-y-5 px-5 py-8">
       <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
@@ -27,15 +24,16 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
       </h1>
 
       <p className="text-center text-[15px] leading-relaxed text-[#a8a59e]">
-        Answer 9 quick questions to build a structured{' '}
-        <span className="whitespace-nowrap">4-week</span> program tailored to your schedule, experience, and equipment.
-        {!showAuth ? ' No account required to start.' : ''}
+        Sign in or create an account with email and password to build and log a tailored{' '}
+        <span className="whitespace-nowrap">4-week</span> training program.
       </p>
 
       <ol className="divide-y divide-white/[0.06] border-t border-white/[0.06] text-sm text-[#a8a59e]">
         <li className="flex items-start gap-3 py-3">
           <span className="font-semibold text-[#fbbf24]">1.</span>
-          <span>Works completely offline once opened — your answers save automatically</span>
+          <span>{subscriptionMode
+            ? 'Eligible accounts can start a 14-day trial with a card. Billing starts after the trial unless you cancel.'
+            : 'Sign in once to keep your 4-week plans and logs on this device.'}</span>
         </li>
         <li className="flex items-start gap-3 py-3">
           <span className="font-semibold text-[#fbbf24]">2.</span>
@@ -47,28 +45,18 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
         </li>
       </ol>
 
-      {showAuth ? (
+      {authConfigured ? (
         <AuthScreen mode="auth" embedded />
       ) : (
-        <div className="space-y-3">
-          <button
-            type="button"
-            onClick={() => navigate('/intake')}
-            className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
-          >
-            Start Free 4-Week Setup
-          </button>
-
-          {onSignInClick && (
-            <button
-              type="button"
-              onClick={onSignInClick}
-              className="raised-control h-11 w-full rounded-[10px] px-5 text-sm font-medium text-[#f0efe9] transition-colors duration-150 hover:border-white/20"
-            >
-              Already have an account? Sign in
-            </button>
-          )}
-        </div>
+        <section
+          role="alert"
+          className="surface-card space-y-2 rounded-[14px] border border-[#f59e0b]/35 bg-[#f59e0b]/[0.08] p-4 text-sm text-[#fbbf24]"
+        >
+          <h2 className="font-semibold text-[#f0efe9]">Account Sign-In Unavailable</h2>
+          <p className="text-xs leading-relaxed text-[#a8a59e]">
+            Authentication is not configured in this build, so account sign-in and workout access are currently unavailable.
+          </p>
+        </section>
       )}
 
       <p className="text-center text-xs text-[#78756e]">

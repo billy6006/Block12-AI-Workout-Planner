@@ -1,7 +1,16 @@
 node_modules/
 dist/
+phone-beta/
+phone-beta.zip
 coverage/
 .env
 .env.local
 supabase/functions/.cov/
 supabase/.temp/
+supabase/.env
+supabase/.env.*
+supabase/functions/.env
+supabase/functions/.env.*
+
+/dist-subscription/
+/phone-subscription/

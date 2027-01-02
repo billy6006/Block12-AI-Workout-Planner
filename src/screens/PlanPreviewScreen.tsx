@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { formatWorkoutDescriptionUnits } from '../plans/unitFormat.ts';
 import {
   submitPlanReport,
@@ -6,7 +6,7 @@ import {
 } from '../services/proGenerationService.ts';
 import { useAppStore } from '../state/appStore.tsx';
 
-export interface PlanPreviewScreenProps {
+interface PlanPreviewScreenProps {
   onReportProPlan?: (reasonCode: string, note?: string) => Promise<void>;
 }
 
@@ -16,6 +16,8 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
   const {
     profile,
     userId,
+    activeScope,
+    workspaceEpoch,
     tierStatus,
     pendingPreview,
     activatePendingPreview,
@@ -29,8 +31,20 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
     'imperial';
   const [flaggedNotice, setFlaggedNotice] = useState(false);
   const [reportReason, setReportReason] = useState<PlanReportReason>('other');
+  const [busy, setBusy] = useState(false);
+  const [activationError, setActivationError] = useState<string | null>(null);
+  const busyOpRef = useRef(0);
+  const workspaceKeyRef = useRef(`${activeScope ?? ''}:${workspaceEpoch}`);
+  const currentWorkspaceKey = `${activeScope ?? ''}:${workspaceEpoch}`;
 
-  if (!pendingPreview) {
+  useEffect(() => {
+    workspaceKeyRef.current = currentWorkspaceKey;
+    busyOpRef.current += 1;
+    setBusy(false);
+    setActivationError(null);
+  }, [currentWorkspaceKey]);
+
+  if (!pendingPreview || !activeScope || pendingPreview.scope !== activeScope) {
     return (
       <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center px-5 py-8 text-center">
         <p className="text-sm text-[#a8a59e]">No workout plan is waiting for preview.</p>
@@ -48,16 +62,75 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
   const { blueprint } = pendingPreview;
   const finalWeek = blueprint.phases.at(-1)?.endWeek ?? 4;
 
+  const handleActivate = async () => {
+    if (busy) return;
+    const opId = ++busyOpRef.current;
+    const capturedKey = currentWorkspaceKey;
+    setBusy(true);
+    setActivationError(null);
+    try {
+      const result = await activatePendingPreview();
+      if (!result && busyOpRef.current === opId && workspaceKeyRef.current === capturedKey) {
+        setActivationError('This preview changed or was already handled. Showing the latest plan state.');
+      }
+    } catch {
+      if (busyOpRef.current === opId && workspaceKeyRef.current === capturedKey) {
+        setActivationError('Could not activate this plan. Your preview is still saved; please try again.');
+      }
+    } finally {
+      if (busyOpRef.current === opId && workspaceKeyRef.current === capturedKey) {
+        setBusy(false);
+      }
+    }
+  };
+
+  const handleDiscard = async () => {
+    if (busy) return;
+    const opId = ++busyOpRef.current;
+    const capturedKey = currentWorkspaceKey;
+    const targetPreview = pendingPreview;
+    setBusy(true);
+    setActivationError(null);
+    try {
+      const removed = await discardPreview(targetPreview);
+      if (!removed && busyOpRef.current === opId && workspaceKeyRef.current === capturedKey) {
+        setActivationError('This preview changed or was already handled. Showing the latest plan state.');
+      }
+    } finally {
+      if (busyOpRef.current === opId && workspaceKeyRef.current === capturedKey) {
+        setBusy(false);
+      }
+    }
+  };
+
   const handleReportFlag = async () => {
-    if (onReportProPlan) {
-      await onReportProPlan(reportReason);
-      return;
+    if (busy) return;
+    const opId = ++busyOpRef.current;
+    const capturedKey = currentWorkspaceKey;
+    const targetPreview = pendingPreview;
+    setBusy(true);
+    setActivationError(null);
+    try {
+      if (onReportProPlan) {
+        await onReportProPlan(reportReason);
+        return;
+      }
+      if (userId && tierStatus === 'pro_active') {
+        await submitPlanReport(null, reportReason);
+      }
+      const removed = await discardPreview(targetPreview);
+      if (busyOpRef.current === opId && workspaceKeyRef.current === capturedKey) {
+        if (removed) {
+          setFlaggedNotice(true);
+        } else {
+          setActivationError('This preview changed or was already handled. Showing the latest plan state.');
+        }
+      }
+    } finally {
+      if (busyOpRef.current === opId && workspaceKeyRef.current === capturedKey) {
+        setBusy(false);
+      }
     }
-    if (userId && tierStatus === 'pro_active') {
-      await submitPlanReport(null, reportReason);
-    }
-    setFlaggedNotice(true);
-    await discardPreview();
   };
 
   return (
@@ -119,27 +192,36 @@ export const PlanPreviewScreen: React.FC<PlanPreviewScreenProps> = ({
         <p className="text-xs text-[#a8a59e]">Plan discarded locally.</p>
       )}
 
+      {activationError && (
+        <p role="alert" className="text-xs text-[#fb7185]">
+          {activationError}
+        </p>
+      )}
+
       <div className="safe-bottom-bar space-y-3 pt-2">
         <button
           type="button"
-          onClick={() => void activatePendingPreview()}
-          className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
+          disabled={busy}
+          onClick={() => void handleActivate()}
+          className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24] disabled:opacity-50"
         >
-          Activate Plan
+          {busy ? 'Activating...' : 'Activate Plan'}
         </button>
 
         <div className="grid grid-cols-2 gap-3">
           <button
             type="button"
-            onClick={() => void discardPreview()}
-            className="raised-control h-11 rounded-[10px] px-4 text-sm font-medium text-[#f0efe9] hover:border-white/20"
+            disabled={busy}
+            onClick={() => void handleDiscard()}
+            className="raised-control h-11 rounded-[10px] px-4 text-sm font-medium text-[#f0efe9] hover:border-white/20 disabled:opacity-50"
           >
             Discard
           </button>
           <button
             type="button"
+            disabled={busy}
             onClick={() => void handleReportFlag()}
-            className="raised-control h-11 rounded-[10px] px-4 text-sm font-medium text-[#a8a59e] hover:text-[#f0efe9]"
+            className="raised-control h-11 rounded-[10px] px-4 text-sm font-medium text-[#a8a59e] hover:text-[#f0efe9] disabled:opacity-50"
           >
             Report / Flag Plan
           </button>

@@ -1,30 +1,63 @@
-import { SCHEMA_VERSION, type Blueprint, type Intake } from '@block12/plan-schema';
-import type { ProQuotaStatus } from './authService.ts';
+import {
+  BlueprintSchema,
+  SCHEMA_VERSION,
+  validateBlueprintInvariants,
+  type Blueprint,
+  type Intake,
+} from '@block12/plan-schema';
 import {
   clearInFlightGeneration,
+  clearInFlightGenerationIfMatches,
+  commitInFlightGenerationSuccess,
   getInFlightGeneration,
+  replaceInFlightGenerationIfMatches,
   setInFlightGeneration,
-  setPendingPreview,
   type WorkspaceScope,
 } from './localWorkspace.ts';
 import { getSupabaseClient } from './supabaseClient.ts';
 
 const IN_FLIGHT_TTL_MS = 15 * 60 * 1000;
 const POLL_DELAYS_MS = [3000, 6000, 12000];
-const activeGenerationPromises = new Map<string, Promise<ProGenerateOutcome>>();
+
+const DEFINITIVE_SERVER_ERROR_CODES = new Set([
+  'ai_output_invalid',
+  'missing_api_key',
+  'gemini_timeout',
+  'lease_expired',
+]);
+interface ReplayDecision {
+  promise: Promise<ProGenerateOutcome>;
+  intakeCanonical: string;
+}
+
+interface ScopeState {
+  tail: Promise<void>;
+  currentPromise: Promise<ProGenerateOutcome | null>;
+  latestIntakeCanonical: string | null;
+  replayDecision: Promise<ReplayDecision | null> | null;
+  isStale: () => boolean;
+}
+
+const scopeStates = new Map<WorkspaceScope, ScopeState>();
 
 export function isGenerationInProgress(userId: string): boolean {
-  return activeGenerationPromises.has(`users/${userId}`);
+  return scopeStates.has(`users/${userId}`);
+}
+
+export function observeActiveGeneration(
+  userId: string
+): Promise<ProGenerateOutcome | null> | null {
+  return scopeStates.get(`users/${userId}`)?.currentPromise ?? null;
 }
 
 export async function resetInFlightGeneration(userId: string): Promise<void> {
   const scope: WorkspaceScope = `users/${userId}`;
-  if (!activeGenerationPromises.has(scope)) {
+  if (!isGenerationInProgress(userId)) {
     await clearInFlightGeneration(scope);
   }
 }
 
-export type ProGenerateOutcome =
+type ProGenerateOutcome =
   | { ok: true; blueprint: Blueprint; requestId: string }
   | {
       ok: false;
@@ -34,7 +67,7 @@ export type ProGenerateOutcome =
       stillInFlight?: boolean;
     };
 
-export interface ProGenerationDeps {
+interface ProGenerationDeps {
   getAccessToken: () => Promise<string | null>;
   fetchImpl: typeof fetch;
   sleep: (ms: number) => Promise<void>;
@@ -42,15 +75,24 @@ export interface ProGenerationDeps {
   supabaseUrl: string;
   anonKey: string;
   nowMs?: () => number;
+  canDispatch?: () => boolean;
+  isStale?: () => boolean;
 }
 
-function getDefaultDeps(): ProGenerationDeps {
+function isDispatchAllowed(deps: ProGenerationDeps): boolean {
+  if (deps.isStale?.()) return false;
+  if (deps.canDispatch && !deps.canDispatch()) return false;
+  return true;
+}
+
+function getDefaultDeps(userId: string): ProGenerationDeps {
   return {
     getAccessToken: async () => {
       const client = getSupabaseClient();
       if (!client) return null;
       const { data } = await client.auth.getSession();
-      return data.session?.access_token ?? null;
+      const session = data.session;
+      return session?.user?.id === userId ? session.access_token : null;
     },
     fetchImpl: (input, init) => fetch(input, init),
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
@@ -60,14 +102,6 @@ function getDefaultDeps(): ProGenerationDeps {
   };
 }
 
-export async function fetchQuotaStatus(): Promise<ProQuotaStatus | null> {
-  const client = getSupabaseClient();
-  if (!client) return null;
-  const { data, error } = await client.rpc('get_pro_quota_status');
-  if (error || !data) return null;
-  return data as ProQuotaStatus;
-}
-
 async function dispatchGeneration(
   scope: WorkspaceScope,
   intake: Intake,
@@ -75,7 +109,25 @@ async function dispatchGeneration(
   requestId: string,
   deps: ProGenerationDeps
 ): Promise<ProGenerateOutcome> {
+  if (!isDispatchAllowed(deps)) {
+    return {
+      ok: false,
+      errorCode: 'entitlement_suspended',
+      message: 'An active Pro subscription is required to generate an AI plan.',
+      requestId,
+      stillInFlight: true,
+    };
+  }
   const token = await deps.getAccessToken();
+  if (!isDispatchAllowed(deps)) {
+    return {
+      ok: false,
+      errorCode: 'entitlement_suspended',
+      message: 'An active Pro subscription is required to generate an AI plan.',
+      requestId,
+      stillInFlight: true,
+    };
+  }
   if (!token || !deps.supabaseUrl) {
     return {
       ok: false,
@@ -86,6 +138,15 @@ async function dispatchGeneration(
   }
 
   for (let poll = 0; poll <= POLL_DELAYS_MS.length; poll++) {
+    if (!isDispatchAllowed(deps)) {
+      return {
+        ok: false,
+        errorCode: 'entitlement_suspended',
+        message: 'An active Pro subscription is required to generate an AI plan.',
+        requestId,
+        stillInFlight: true,
+      };
+    }
     let resp: Response;
     try {
       resp = await deps.fetchImpl(`${deps.supabaseUrl}/functions/v1/generate-plan`, {
@@ -117,16 +178,50 @@ async function dispatchGeneration(
       typeof payload.request_id === 'string' ? payload.request_id : requestId;
     const errorCode = String(payload.error_code ?? 'generation_failed');
 
+    if (deps.isStale?.()) {
+      return {
+        ok: false,
+        errorCode: 'stale_workspace',
+        message: 'Generation was canceled because your account or subscription changed.',
+        requestId: respRequestId,
+      };
+    }
+
     if (resp.ok && payload.blueprint) {
-      const blueprint = payload.blueprint as Blueprint;
-      await setPendingPreview({
+      const bpCheck = BlueprintSchema.safeParse(payload.blueprint);
+      if (!bpCheck.success || !validateBlueprintInvariants(bpCheck.data, intake).ok) {
+        await clearInFlightGenerationIfMatches(scope, idempotencyKey, requestId, {
+          isStale: deps.isStale,
+        });
+        return {
+          ok: false,
+          errorCode: 'ai_output_invalid',
+          message: 'Received an invalid workout program from the server.',
+          requestId: respRequestId,
+        };
+      }
+      const blueprint = bpCheck.data;
+      const committed = await commitInFlightGenerationSuccess(
         scope,
-        blueprint,
-        intake,
-        origin: 'pro_ai',
-        createdAt: new Date().toISOString(),
-      });
-      await clearInFlightGeneration(scope);
+        idempotencyKey,
+        requestId,
+        {
+          scope,
+          blueprint,
+          intake,
+          origin: 'pro_ai',
+          createdAt: new Date().toISOString(),
+        },
+        { isStale: deps.isStale }
+      );
+      if (!committed || deps.isStale?.()) {
+        return {
+          ok: false,
+          errorCode: 'stale_workspace',
+          message: 'Generation was superseded by a newer request.',
+          requestId: respRequestId,
+        };
+      }
       return { ok: true, blueprint, requestId: respRequestId };
     }
 
@@ -153,14 +248,29 @@ async function dispatchGeneration(
       const nextIdem = crypto.randomUUID();
       const nextReq = crypto.randomUUID();
       const now = deps.nowMs ?? (() => Date.now());
-      await setInFlightGeneration({
+      const replaced = await replaceInFlightGenerationIfMatches(
         scope,
-        idempotencyKey: nextIdem,
-        requestId: nextReq,
-        intake,
-        createdAt: new Date(now()).toISOString(),
-        expiresAt: new Date(now() + IN_FLIGHT_TTL_MS).toISOString(),
-      });
+        idempotencyKey,
+        requestId,
+        {
+          scope,
+          idempotencyKey: nextIdem,
+          requestId: nextReq,
+          intake,
+          createdAt: new Date(now()).toISOString(),
+          expiresAt: new Date(now() + IN_FLIGHT_TTL_MS).toISOString(),
+          manualRetryOnly: true,
+        },
+        { isStale: deps.isStale }
+      );
+      if (!replaced || deps.isStale?.()) {
+        return {
+          ok: false,
+          errorCode: 'stale_workspace',
+          message: 'Generation was superseded by a newer request.',
+          requestId: respRequestId,
+        };
+      }
       return {
         ok: false,
         errorCode,
@@ -169,8 +279,30 @@ async function dispatchGeneration(
       };
     }
 
-    // Terminal non-network error clears in_flight_generation
-    await clearInFlightGeneration(scope);
+    if (resp.status >= 500 && !DEFINITIVE_SERVER_ERROR_CODES.has(errorCode)) {
+      return {
+        ok: false,
+        errorCode,
+        message: String(
+          payload.message ??
+            'Generation hit a server error. Your request stays saved; trying again will safely resume or replay it.'
+        ),
+        requestId: respRequestId,
+        stillInFlight: true,
+      };
+    }
+
+    const cleared = await clearInFlightGenerationIfMatches(scope, idempotencyKey, requestId, {
+      isStale: deps.isStale,
+    });
+    if ((!cleared || deps.isStale?.()) && deps.isStale?.()) {
+      return {
+        ok: false,
+        errorCode: 'stale_workspace',
+        message: 'Generation was canceled because your account or subscription changed.',
+        requestId: respRequestId,
+      };
+    }
     return {
       ok: false,
       errorCode,
@@ -188,25 +320,20 @@ async function dispatchGeneration(
   };
 }
 
-function runSingleFlight(
-  scope: WorkspaceScope,
-  intake: Intake,
-  idempotencyKey: string,
-  requestId: string,
-  deps: ProGenerationDeps
-): Promise<ProGenerateOutcome> {
-  const existingPromise = activeGenerationPromises.get(scope);
-  if (existingPromise) {
-    return existingPromise;
+function canonicalJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value) ?? 'null';
   }
-
-  const promise = dispatchGeneration(scope, intake, idempotencyKey, requestId, deps).finally(() => {
-    if (activeGenerationPromises.get(scope) === promise) {
-      activeGenerationPromises.delete(scope);
-    }
-  });
-  activeGenerationPromises.set(scope, promise);
-  return promise;
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(',')}]`;
+  }
+  const record = value as Record<string, unknown>;
+  const keys = Object.keys(record)
+    .filter((key) => record[key] !== undefined)
+    .sort();
+  return `{${keys
+    .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`)
+    .join(',')}}`;
 }
 
 export async function generateProPlan(
@@ -214,67 +341,207 @@ export async function generateProPlan(
   intake: Intake,
   options?: { customDeps?: Partial<ProGenerationDeps> }
 ): Promise<ProGenerateOutcome> {
-  const deps = { ...getDefaultDeps(), ...options?.customDeps };
+  const deps = { ...getDefaultDeps(userId), ...options?.customDeps };
   const scope: WorkspaceScope = `users/${userId}`;
-  const active = activeGenerationPromises.get(scope);
-  if (active) {
-    return active;
+  const intakeCanonical = canonicalJson(intake);
+  const existingForPending = scopeStates.get(scope);
+  const pendingReplay =
+    existingForPending && !existingForPending.isStale()
+      ? existingForPending.replayDecision
+      : null;
+  if (pendingReplay) {
+    const replayed = await pendingReplay;
+    if (replayed && replayed.intakeCanonical === intakeCanonical) {
+      return replayed.promise;
+    }
+  }
+  const rawCurrent = scopeStates.get(scope);
+  const current = rawCurrent && !rawCurrent.isStale() ? rawCurrent : undefined;
+  if (current && current.latestIntakeCanonical === intakeCanonical) {
+    return current.currentPromise as Promise<ProGenerateOutcome>;
   }
 
-  const now = deps.nowMs ?? (() => Date.now());
-  const existing = await getInFlightGeneration(scope);
+  const previousTail = current?.tail ?? Promise.resolve();
+  let resolveTail!: () => void;
+  const nextTail = new Promise<void>((resolve) => {
+    resolveTail = resolve;
+  });
 
-  let idempotencyKey: string = crypto.randomUUID();
-  let requestId: string = crypto.randomUUID();
-  if (existing && Date.parse(existing.expiresAt) > now()) {
-    idempotencyKey = existing.idempotencyKey;
-    requestId = existing.requestId;
-  } else {
-    await setInFlightGeneration({
-      scope,
-      idempotencyKey,
-      requestId,
-      intake,
-      createdAt: new Date(now()).toISOString(),
-      expiresAt: new Date(now() + IN_FLIGHT_TTL_MS).toISOString(),
-    });
-  }
+  const state: ScopeState = {
+    tail: nextTail,
+    currentPromise: Promise.resolve(null),
+    latestIntakeCanonical: intakeCanonical,
+    replayDecision: null,
+    isStale: () => Boolean(deps.isStale?.()),
+  };
+  scopeStates.set(scope, state);
 
-  return runSingleFlight(scope, intake, idempotencyKey, requestId, deps);
+  const promise = (async (): Promise<ProGenerateOutcome> => {
+    await previousTail;
+    try {
+      if (!isDispatchAllowed(deps)) {
+        return {
+          ok: false,
+          errorCode: 'entitlement_suspended',
+          message: 'An active Pro subscription is required to generate an AI plan.',
+          requestId: crypto.randomUUID(),
+        };
+      }
+      const now = deps.nowMs ?? (() => Date.now());
+      const existing = await getInFlightGeneration(scope);
+
+      let idempotencyKey: string = crypto.randomUUID();
+      let requestId: string = crypto.randomUUID();
+      if (
+        existing &&
+        Date.parse(existing.expiresAt) > now() &&
+        canonicalJson(existing.intake) === intakeCanonical
+      ) {
+        idempotencyKey = existing.idempotencyKey;
+        requestId = existing.requestId;
+        if (existing.manualRetryOnly) {
+          const updated = await replaceInFlightGenerationIfMatches(
+            scope,
+            existing.idempotencyKey,
+            existing.requestId,
+            {
+              ...existing,
+              manualRetryOnly: false,
+            },
+            { isStale: deps.isStale }
+          );
+          if (!updated || deps.isStale?.()) {
+            return {
+              ok: false,
+              errorCode: 'stale_workspace',
+              message: 'Generation was superseded by a newer request.',
+              requestId,
+            };
+          }
+        }
+      } else {
+        await setInFlightGeneration({
+          scope,
+          idempotencyKey,
+          requestId,
+          intake,
+          createdAt: new Date(now()).toISOString(),
+          expiresAt: new Date(now() + IN_FLIGHT_TTL_MS).toISOString(),
+        });
+      }
+
+      return await dispatchGeneration(scope, intake, idempotencyKey, requestId, deps);
+    } finally {
+      if (scopeStates.get(scope) === state) {
+        scopeStates.delete(scope);
+      }
+      resolveTail();
+    }
+  })();
+
+  state.currentPromise = promise;
+  return promise;
 }
 
 export async function replayInFlightIfPresent(
   userId: string,
   customDeps?: Partial<ProGenerationDeps>
 ): Promise<ProGenerateOutcome | null> {
-  const deps = { ...getDefaultDeps(), ...customDeps };
+  const deps = { ...getDefaultDeps(userId), ...customDeps };
   const scope: WorkspaceScope = `users/${userId}`;
-  const active = activeGenerationPromises.get(scope);
-  if (active) {
-    return active;
-  }
-
-  const record = await getInFlightGeneration(scope);
-  if (!record) return null;
-
   const now = deps.nowMs ?? (() => Date.now());
-  if (Date.parse(record.expiresAt) <= now()) {
-    await clearInFlightGeneration(scope);
+
+  const existingState = scopeStates.get(scope);
+  if (existingState && !existingState.isStale()) {
+    if (existingState.replayDecision) {
+      const replayed = await existingState.replayDecision;
+      return replayed ? replayed.promise : null;
+    }
+    if (!existingState.latestIntakeCanonical) return null;
+    const record = await getInFlightGeneration(scope);
+    if (
+      record &&
+      Date.parse(record.expiresAt) > now() &&
+      existingState.latestIntakeCanonical === canonicalJson(record.intake)
+    ) {
+      return existingState.currentPromise;
+    }
     return null;
   }
 
-  // Never discard in_flight_generation while offline
-  if (!deps.isOnline()) {
-    return null;
-  }
+  let resolveTail!: () => void;
+  const nextTail = new Promise<void>((resolve) => {
+    resolveTail = resolve;
+  });
 
-  return runSingleFlight(
-    scope,
-    record.intake,
-    record.idempotencyKey,
-    record.requestId,
-    deps
-  );
+  let resolveReplayDecision!: (value: ReplayDecision | null) => void;
+  let replayDecisionSettled = false;
+  const replayDecision = new Promise<ReplayDecision | null>((resolve) => {
+    resolveReplayDecision = resolve;
+  });
+
+  const state: ScopeState = {
+    tail: nextTail,
+    currentPromise: Promise.resolve(null),
+    latestIntakeCanonical: null,
+    replayDecision,
+    isStale: () => Boolean(deps.isStale?.()),
+  };
+  scopeStates.set(scope, state);
+
+  const settleDecision = (value: ReplayDecision | null): void => {
+    if (replayDecisionSettled) return;
+    replayDecisionSettled = true;
+    state.replayDecision = null;
+    resolveReplayDecision(value);
+  };
+
+  const promise = (async (): Promise<ProGenerateOutcome | null> => {
+    try {
+      const record = await getInFlightGeneration(scope);
+      if (!record) {
+        settleDecision(null);
+        return null;
+      }
+
+      if (Date.parse(record.expiresAt) <= now()) {
+        await clearInFlightGenerationIfMatches(scope, record.idempotencyKey, record.requestId, {
+          isStale: deps.isStale,
+        });
+        settleDecision(null);
+        return null;
+      }
+
+      if (!deps.isOnline() || !isDispatchAllowed(deps) || record.manualRetryOnly) {
+        settleDecision(null);
+        return null;
+      }
+
+      const intakeCanonical = canonicalJson(record.intake);
+      const dispatchPromise = dispatchGeneration(
+        scope,
+        record.intake,
+        record.idempotencyKey,
+        record.requestId,
+        deps
+      );
+      state.latestIntakeCanonical = intakeCanonical;
+      settleDecision({
+        promise: dispatchPromise,
+        intakeCanonical,
+      });
+      return await dispatchPromise;
+    } finally {
+      settleDecision(null);
+      if (scopeStates.get(scope) === state) {
+        scopeStates.delete(scope);
+      }
+      resolveTail();
+    }
+  })();
+
+  state.currentPromise = promise;
+  return promise;
 }
 
 export type PlanReportReason =

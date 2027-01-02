@@ -1,15 +1,10 @@
 export const SCHEMA_VERSION = 1 as const;
 export const MAX_FREE_IMPORT_BYTES = 102_400;
-export const MAX_INJURIES_CHARS = 300;
 
 export {
-  BiologicalSexSchema,
-  DisplayUnitsSchema,
-  PrimaryGoalSchema,
-  ExperienceLevelSchema,
-  LiftingStyleSchema,
-  EquipmentPresetSchema,
   IntakeSchema,
+  MAX_INJURIES_CHARS,
+  formatPromptIntake,
   EQUIPMENT_LABELS,
   feetInchesToCm,
   cmToFeetInches,
@@ -26,15 +21,8 @@ export {
 
 export {
   PROGRAM_WEEKS,
-  ExerciseTemplateSchema,
-  SessionTemplateSchema,
-  PhaseTemplateSchema,
   BlueprintSchema,
   normalizeBlueprintJsonSchema,
   validateBlueprintInvariants,
-  type ExerciseTemplate,
-  type SessionTemplate,
-  type PhaseTemplate,
   type Blueprint,
-  type BlueprintValidationResult,
 } from './blueprint.ts';

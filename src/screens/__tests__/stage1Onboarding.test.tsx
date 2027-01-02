@@ -1,8 +1,42 @@
 import { render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '../../App.tsx';
+import { clearWorkspace } from '../../services/localWorkspace.ts';
 import { AppStoreProvider } from '../../state/appStore.tsx';
+
+vi.mock('../../services/supabaseClient.ts', () => ({
+  isSupabaseConfigured: () => true,
+  bindOnlineAuthRefresh: () => () => undefined,
+  getSupabaseClient: () => ({
+    auth: {
+      getSession: async () => ({
+        data: {
+          session: {
+            access_token: 'tok-free-onboarding',
+            user: { id: 'u-free-onboarding', email: 'free@example.com' },
+          },
+        },
+      }),
+      signOut: async () => ({ error: null }),
+      onAuthStateChange: () => ({
+        data: { subscription: { unsubscribe: () => undefined } },
+      }),
+    },
+    rpc: async () => ({
+      data: {
+        status: 'none',
+        remaining_plans: 0,
+        reserved_plans: 0,
+        period_end: null,
+        cancel_at_period_end: false,
+        has_active_cloud_data: false,
+        active_plan_activated_at: null,
+      },
+      error: null,
+    }),
+  }),
+}));
 
 function validReplyJson(): string {
   const sessions = [1, 2, 3, 4].map((dayNumber) => ({
@@ -49,7 +83,12 @@ function validReplyJson(): string {
   });
 }
 
-describe('Stage 1 Free PWA onboarding integration flow', () => {
+describe('Stage 1 Free account onboarding integration flow', () => {
+  beforeEach(async () => {
+    window.history.pushState({}, '', '/');
+    await clearWorkspace('users/u-free-onboarding');
+  });
+
   it('completes 9-step intake, Free copy-paste recovery, plan activation, and clear data', async () => {
     const user = userEvent.setup();
     render(
@@ -58,13 +97,8 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
       </AppStoreProvider>
     );
 
-    const startBtn = await screen.findByRole('button', {
-      name: /Start Free 4-Week Setup/i,
-    });
-    expect(screen.queryByRole('button', { name: /Sign in/i })).toBeNull();
-    await user.click(startBtn);
+    await screen.findByText('Biological sex');
 
-    // Step 1..9 defaults allow stepping straight through
     for (let s = 1; s < 9; s++) {
       await user.click(screen.getByRole('button', { name: 'Continue' }));
     }
@@ -75,7 +109,6 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     await user.click(screen.getByRole('button', { name: 'Import Text' }));
     expect(await screen.findByRole('button', { name: 'Copy Fix Prompt' })).toBeInTheDocument();
 
-    // Valid paste -> Preview -> Activate
     await user.clear(textarea);
     await user.click(textarea);
     await user.paste(validReplyJson());
@@ -89,14 +122,12 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     expect(screen.getByText('Saved on this device only')).toBeInTheDocument();
     expect(screen.queryByText(/Day 2 ·/)).toBeNull();
 
-    // Open monthly calendar modal (button sits left of Week selector)
     await user.click(screen.getByRole('button', { name: 'Open calendar' }));
     const calendarDialog = await screen.findByRole('dialog', { name: 'Workout schedule calendar' });
     expect(calendarDialog).toHaveTextContent(/workouts completed/i);
     await user.click(screen.getByRole('button', { name: 'Close calendar' }));
     expect(screen.queryByRole('dialog', { name: 'Workout schedule calendar' })).toBeNull();
 
-    // Log Set 1 weight -> Enter moves focus to Set 1 reps -> Set 2 shows Paste prev
     const weightInput1 = await screen.findByLabelText('Dumbbell Goblet Squat Set 1 weight');
     const repsInput1 = await screen.findByLabelText('Dumbbell Goblet Squat Set 1 reps');
     await user.type(weightInput1, '50{Enter}');
@@ -113,15 +144,12 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
     expect(await screen.findByRole('region', { name: 'Rest timer' })).toHaveTextContent('1:30');
     expect(screen.getByLabelText('Total weight lifted')).toHaveTextContent('1.2k/1.2k lbs');
 
-    // Switch day via picker
     await user.selectOptions(screen.getByLabelText('Workout day'), '2');
     expect(await screen.findByText(/Day 2 ·/)).toBeInTheDocument();
 
-    // Visit Stats tab between My Plan and Settings
     await user.click(screen.getByRole('button', { name: 'Stats' }));
     expect(await screen.findByText('More Stats Coming Soon')).toBeInTheDocument();
 
-    // Clear local data in Settings (and test kg/lbs unit switch)
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Kilograms (kg)' }));
     await user.click(screen.getByRole('button', { name: 'My Plan' }));
@@ -133,12 +161,10 @@ describe('Stage 1 Free PWA onboarding integration flow', () => {
 
     await user.click(screen.getByRole('button', { name: 'Settings' }));
     await user.click(screen.getByRole('button', { name: 'Clear local data' }));
-    await user.click(screen.getByRole('button', { name: 'Confirm Clear' }));
+    await user.click(screen.getByRole('button', { name: 'Delete local data' }));
 
     await waitFor(() => {
-      expect(
-        screen.getByRole('button', { name: /Start Free 4-Week Setup/i })
-      ).toBeInTheDocument();
+      expect(screen.getByText('Biological sex')).toBeInTheDocument();
     });
   });
 });

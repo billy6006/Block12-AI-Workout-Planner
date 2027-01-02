@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   extractBlueprintFromPaste,
   readValidatedPlanFile,
@@ -9,15 +9,16 @@ import {
 } from '../plans/promptBuilder.ts';
 import { useAppStore } from '../state/appStore.tsx';
 
-export interface FreeCopyPasteScreenProps {
+interface FreeCopyPasteScreenProps {
   onUseProClick?: () => void;
 }
 
 export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
   onUseProClick,
 }) => {
-  const { profile, activePlan, tierStatus, stagePreviewBlueprint, navigate } = useAppStore();
+  const { candidateEntitlement, profile, activePlan, tierStatus, stagePreviewBlueprint, navigate } = useAppStore();
   const intake = profile?.intake;
+  const phoneBeta = import.meta.env.MODE === 'phone-beta';
 
   const [pastedText, setPastedText] = useState('');
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -25,7 +26,20 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
     reasons: string[];
     fixAttempts: number;
   } | null>(null);
+  const [manualCopy, setManualCopy] = useState<{ label: string; text: string } | null>(null);
+  const [importError, setImportError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const invalidReplies = useRef(0);
+  const actionRef = useRef(0);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   if (!intake) {
     return (
@@ -53,24 +67,45 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
 
   const promptText = buildFreeCopyPastePrompt(intake);
 
-  const handleCopyPrompt = async () => {
+  const beginAction = () => {
+    setStatusMessage(null);
+    setManualCopy(null);
+    setImportError(null);
+    return ++actionRef.current;
+  };
+  const isCurrent = (action: number) => isMountedRef.current && actionRef.current === action;
+
+  const copyText = async (label: string, text: string, confirmation: string) => {
+    const action = beginAction();
     try {
-      await navigator.clipboard?.writeText(promptText);
-      setStatusMessage('Prompt copied. Paste it into your AI app.');
+      await navigator.clipboard.writeText(text);
+      if (isCurrent(action)) setStatusMessage(confirmation);
     } catch {
-      setStatusMessage('Clipboard permission blocked; copy the prompt text below manually.');
+      if (isCurrent(action)) setManualCopy({ label, text });
     }
   };
 
+  const handleCopyPrompt = () =>
+    copyText('Workout prompt', promptText, 'Prompt copied. Paste it into your AI app.');
+
   const handleValidateText = async (candidate: string) => {
+    if (!isMountedRef.current) return;
+    beginAction();
     const result = extractBlueprintFromPaste(candidate, intake);
     if (result.ok) {
       setErrorBanner(null);
-      await stagePreviewBlueprint(result.blueprint, intake, 'free_copy_paste');
+      setSaving(true);
+      try {
+        await stagePreviewBlueprint(result.blueprint, intake, 'free_copy_paste');
+      } catch {
+        if (isMountedRef.current) setImportError('Could not save the preview. Your text is still here. Try Import Text again.');
+      } finally {
+        if (isMountedRef.current) setSaving(false);
+      }
       return;
     }
 
-    const attempts = (errorBanner?.fixAttempts ?? 0) + 1;
+    const attempts = ++invalidReplies.current;
     setErrorBanner({
       reasons: result.reasons,
       fixAttempts: attempts,
@@ -78,43 +113,45 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
   };
 
   const handlePasteFromClipboard = async () => {
+    const action = beginAction();
+    const hint = 'Paste your AI Workout Text into the box above, then tap Import Text.';
+    let clip: string;
     try {
-      const clip = await navigator.clipboard?.readText();
-      if (clip) {
-        setPastedText(clip);
-        await handleValidateText(clip);
-        return;
-      }
+      clip = await navigator.clipboard.readText();
     } catch {
-      // Browser clipboard read denied (e.g., iOS Safari requires manual paste into textarea)
+      if (isCurrent(action)) setStatusMessage(hint);
+      return;
     }
-    setStatusMessage('Paste your AI Workout Text into the box below, then tap Import Text.');
+    if (!isCurrent(action)) return;
+    if (!clip) return setStatusMessage(hint);
+    setPastedText(clip);
+    await handleValidateText(clip);
   };
 
-  const handleCopyFixPrompt = async () => {
+  const handleCopyFixPrompt = () => {
     if (!errorBanner) return;
-    const fixText = buildFixPrompt(pastedText, errorBanner.reasons);
-    try {
-      await navigator.clipboard?.writeText(fixText);
-      setStatusMessage('Paste this fix message into the SAME chat.');
-    } catch {
-      setStatusMessage('Clipboard unavailable; please copy your fix prompt manually.');
-    }
+    return copyText('Fix prompt', buildFixPrompt(pastedText, errorBanner.reasons),
+      'Paste this fix message into the SAME chat.');
   };
 
   const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    const fileResult = await readValidatedPlanFile(file);
-    if (!fileResult.ok) {
-      setErrorBanner({
-        reasons: fileResult.reasons,
-        fixAttempts: (errorBanner?.fixAttempts ?? 0) + 1,
-      });
-      return;
+    e.target.value = '';
+    const action = beginAction();
+    setErrorBanner(null);
+    try {
+      const fileResult = await readValidatedPlanFile(file);
+      if (!isCurrent(action)) return;
+      if (!fileResult.ok) {
+        setImportError(fileResult.reasons.join(' '));
+        return;
+      }
+      setPastedText(fileResult.text);
+      await handleValidateText(fileResult.text);
+    } catch {
+      if (isCurrent(action)) setImportError('Could not read the file. Try again or paste the workout text.');
     }
-    setPastedText(fileResult.text);
-    await handleValidateText(fileResult.text);
   };
 
   return (
@@ -139,7 +176,7 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
           </button>
         </div>
         <span className="text-xs font-semibold text-[#fbbf24]">
-          {tierStatus === 'pro_active' ? 'Block12 Pro' : 'Free Copy-Paste'}
+          {candidateEntitlement ? 'Copy-Paste' : tierStatus === 'pro_active' ? 'Block12 Pro' : 'Free Copy-Paste'}
         </span>
       </div>
 
@@ -148,28 +185,35 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
           Create your workout plan
         </h1>
         <p className="text-sm text-[#a8a59e]">
-          Copy and paste into any free AI chatbot, or generate in one tap with Pro
+          {phoneBeta
+            ? 'Copy your prompt into an AI chatbot, then paste its reply here.'
+            : 'Copy and paste into any free AI chatbot, or generate in one tap with Pro'}
         </p>
       </header>
 
-      <div className="space-y-2">
-        <button
-          type="button"
-          onClick={() => (onUseProClick ? onUseProClick() : navigate('/pro'))}
-          className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
-        >
-          Open One-Tap AI Generation (Pro)
-        </button>
-        <p className="text-center text-xs text-[#a8a59e]">
-          Up to 3 AI plans/month + Cloud Backup
-        </p>
-      </div>
-
-      <div className="flex items-center gap-3 text-xs text-[#78756e]">
-        <span className="h-px flex-1 bg-white/[0.06]" />
-        <span>Or use Free Copy-Paste</span>
-        <span className="h-px flex-1 bg-white/[0.06]" />
-      </div>
+      {!phoneBeta && (
+        <>
+          <div className="space-y-2">
+            <button
+              type="button"
+              onClick={() => (onUseProClick ? onUseProClick() : navigate('/pro'))}
+              className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
+            >
+              Open One-Tap AI Generation (Pro)
+            </button>
+            <p className="text-center text-xs text-[#a8a59e]">
+              {candidateEntitlement
+                  ? `${candidateEntitlement.remainingPlans} AI plans remaining this period`
+                  : 'Up to 3 AI plans/month + Cloud Backup'}
+            </p>
+          </div>
+          <div className="flex items-center gap-3 text-xs text-[#78756e]">
+            <span className="h-px flex-1 bg-white/[0.06]" />
+            <span>{candidateEntitlement ? 'Or use Copy-Paste' : 'Or use Free Copy-Paste'}</span>
+            <span className="h-px flex-1 bg-white/[0.06]" />
+          </div>
+        </>
+      )}
 
       <ol className="surface-card divide-y divide-white/[0.06] overflow-hidden rounded-[14px] text-[13px] text-[#a8a59e]">
         <li className="flex gap-3 px-4 py-3">
@@ -186,7 +230,7 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
         </li>
       </ol>
 
-      <div className="space-y-3">
+      <fieldset disabled={saving} className="min-w-0 space-y-3">
         <button
           type="button"
           onClick={() => void handleCopyPrompt()}
@@ -200,7 +244,11 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
           rows={5}
           placeholder="Paste workout text"
           value={pastedText}
-          onChange={(e) => setPastedText(e.target.value)}
+          onChange={(e) => {
+            beginAction();
+            setErrorBanner(null);
+            setPastedText(e.target.value);
+          }}
           className="w-full rounded-[10px] border border-white/[0.08] bg-[#121110] p-3 text-[13px] text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
         />
 
@@ -235,10 +283,24 @@ export const FreeCopyPasteScreen: React.FC<FreeCopyPasteScreenProps> = ({
           onChange={(e) => void handleFileChange(e)}
           className="hidden"
         />
-      </div>
+      </fieldset>
 
+      {manualCopy && (
+        <label className="block space-y-2 text-sm text-[#f0efe9]">
+          Clipboard unavailable. Select and copy this text manually.
+          <textarea
+            readOnly
+            aria-label={manualCopy.label}
+            value={manualCopy.text}
+            onFocus={(event) => event.target.select()}
+            rows={5}
+            className="w-full rounded-[10px] bg-[#121110] p-3"
+          />
+        </label>
+      )}
+      {importError && <p role="alert" className="text-sm text-[#fbbf24]">{importError}</p>}
       {statusMessage && (
-        <p className="surface-card rounded-[10px] p-3 text-xs text-[#f0efe9]">
+        <p role="status" className="surface-card rounded-[10px] p-3 text-xs text-[#f0efe9]">
           {statusMessage}
         </p>
       )}

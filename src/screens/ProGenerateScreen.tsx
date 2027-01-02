@@ -2,16 +2,71 @@ import React, { useEffect, useState } from 'react';
 import {
   generateProPlan,
   isGenerationInProgress,
+  observeActiveGeneration,
   resetInFlightGeneration,
 } from '../services/proGenerationService.ts';
 import {
   reconcileSubscription,
   startProCheckout,
 } from '../services/stripeClient.ts';
-import { useAppStore } from '../state/appStore.tsx';
+import { useAppStore, type CandidateEntitlementConfig } from '../state/appStore.tsx';
 
-export interface ProGenerateScreenProps {
+interface ProGenerateScreenProps {
   mode?: 'pro' | 'success';
+}
+
+function CandidateCheckoutReturn({ config, sessionId, navigate }: {
+  config: CandidateEntitlementConfig;
+  sessionId: string;
+  navigate: (path: string) => void;
+}) {
+  const [attempt, retry] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const job = React.useRef<Promise<{ ok: boolean; error?: string }> | null>(null);
+  const confirmed = React.useRef(false);
+  const verify = config.onReconcileCheckoutSession;
+  const verifyAccess = config.onVerifyCheckoutAccess;
+  useEffect(() => {
+    if (!sessionId || !verify) return;
+    let active = true;
+    job.current ??= Promise.resolve().then(async () => {
+      if (!confirmed.current) {
+        const result = await verify(sessionId);
+        if (!result.ok) return result;
+        confirmed.current = true;
+      }
+      if (verifyAccess && !(await verifyAccess())) {
+        return { ok: false, error: 'Checkout confirmed. Retry verification to load your membership.' };
+      }
+      return { ok: true };
+    });
+    void job.current.then((result) => {
+      if (!active) return;
+      if (result.ok) navigate('/pro');
+      else setError(result.error || 'Waiting for Stripe confirmation.');
+    }).catch(() => {
+      if (active) setError('Unable to confirm your subscription.');
+    });
+    return () => { active = false; };
+  }, [attempt, navigate, sessionId, verify, verifyAccess]);
+
+  const problem = !sessionId
+    ? 'Missing Checkout session identifier. Please retry from the subscription screen.'
+    : !verify ? 'Checkout verification is unavailable.' : error;
+  return (
+    <main className="mx-auto max-w-md space-y-4 px-5 py-8 text-center">
+      <h1 className="text-xl font-medium">Activating Block12 Pro</h1>
+      <p role="status">{problem ?? 'Checking subscription status...'}</p>
+      {error && sessionId && verify && (
+        <button type="button" className="raised-control h-11 w-full" onClick={() => {
+          job.current = null;
+          setError(null);
+          retry((n) => n + 1);
+        }}>Retry verification</button>
+      )}
+      {problem && <button type="button" onClick={() => navigate('/pro')}>Back to subscription</button>}
+    </main>
+  );
 }
 
 export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
@@ -27,6 +82,10 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
     hydrateUserPreview,
     setLastRequestId,
     navigate,
+    isAiGenerationAllowed,
+    createProGenerationGuard,
+    candidateEntitlement,
+    checkoutReturnSessionId,
   } = useAppStore();
 
   const [busy, setBusy] = useState(() =>
@@ -40,18 +99,31 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
   } | null>(null);
 
   useEffect(() => {
-    if (mode !== 'pro' || !userId || !isGenerationInProgress(userId)) return;
+    if (mode !== 'pro') return;
+    if (!userId) {
+      setBusy(false);
+      return;
+    }
+    const activePromise = observeActiveGeneration(userId);
+    if (!activePromise) {
+      setBusy(false);
+      return;
+    }
+    const guard = createProGenerationGuard?.(userId) ?? {
+      canDispatch: () => tierStatus === 'pro_active',
+      isStale: () => false,
+    };
     let active = true;
     setBusy(true);
-    const joinActive = async () => {
-      try {
-        if (!profile?.intake) return;
-        const outcome = await generateProPlan(userId, profile.intake);
-        if (!active) return;
+    void activePromise
+      .then(async (outcome) => {
+        if (!active || !outcome || guard.isStale()) return;
         setLastRequestId(outcome.requestId);
         if (outcome.ok) {
           await hydrateUserPreview();
+          if (!active || guard.isStale()) return;
           await refreshProStatus();
+          if (!active || guard.isStale()) return;
           navigate('/preview');
         } else {
           setErrorBanner({
@@ -60,18 +132,28 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
             requestId: outcome.requestId,
           });
         }
-      } finally {
+      })
+      .finally(() => {
         if (active) setBusy(false);
-      }
-    };
-    void joinActive();
+      });
     return () => {
       active = false;
     };
-  }, [hydrateUserPreview, mode, navigate, profile?.intake, refreshProStatus, setLastRequestId, userId]);
+  }, [
+    createProGenerationGuard,
+    hydrateUserPreview,
+    mode,
+    navigate,
+    refreshProStatus,
+    setLastRequestId,
+    tierStatus,
+    userId,
+  ]);
 
+  const candidate = candidateEntitlement?.config;
+  const hasCandidate = Boolean(candidate);
   useEffect(() => {
-    if (mode !== 'success') return;
+    if (mode !== 'success' || hasCandidate) return;
     let active = true;
     const runReconcile = async () => {
       setBusy(true);
@@ -81,8 +163,8 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
           typeof window !== 'undefined'
             ? new URLSearchParams(window.location.search)
             : null;
-        const sessionId = params?.get('session_id') ?? undefined;
-        await reconcileSubscription(sessionId);
+        const sessionId = params?.get('session_id')?.trim() ?? '';
+        await reconcileSubscription(sessionId || undefined);
         await refreshProStatus({ reconcile: false });
         if (active) {
           navigate('/pro');
@@ -103,7 +185,13 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
     return () => {
       active = false;
     };
-  }, [mode, navigate, refreshProStatus]);
+  }, [hasCandidate, mode, navigate, refreshProStatus]);
+
+  if (mode === 'success' && candidate) {
+    const sessionId = checkoutReturnSessionId ?? '';
+    if (candidate.snapshot.userId !== userId) return <main>Sign in to the correct account to continue.</main>;
+    return <CandidateCheckoutReturn key={sessionId} config={candidate} sessionId={sessionId} navigate={navigate} />;
+  }
 
   if (mode === 'success') {
     return (
@@ -126,6 +214,7 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
   }
 
   const handleStartCheckout = async () => {
+    if (candidate) return;
     if (!userId) {
       navigate('/auth');
       return;
@@ -149,18 +238,43 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
       navigate('/auth');
       return;
     }
+    const canGenerateNow = isAiGenerationAllowed
+      ? isAiGenerationAllowed()
+      : tierStatus === 'pro_active';
+    if (!canGenerateNow) {
+      setErrorBanner({
+        errorCode: 'entitlement_suspended',
+        message: 'An active Pro subscription is required to generate an AI plan.',
+        requestId: 'entitlement',
+      });
+      return;
+    }
     if (!profile?.intake) {
       navigate('/intake');
       return;
     }
+    const guard = createProGenerationGuard?.(userId) ?? {
+      canDispatch: () => tierStatus === 'pro_active',
+      isStale: () => false,
+    };
     setErrorBanner(null);
     setBusy(true);
     try {
-      const outcome = await generateProPlan(userId, profile.intake);
+      const outcome = await generateProPlan(userId, profile.intake, {
+        customDeps: {
+          canDispatch: guard.canDispatch,
+          isStale: guard.isStale,
+        },
+      });
+      if (guard.isStale()) {
+        return;
+      }
       setLastRequestId(outcome.requestId);
       if (outcome.ok) {
         await hydrateUserPreview();
+        if (guard.isStale()) return;
         await refreshProStatus();
+        if (guard.isStale()) return;
         navigate('/preview');
         return;
       }
@@ -174,7 +288,8 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
     }
   };
 
-  const remaining = quotaStatus?.remaining_plans ?? 0;
+  const candidateOffline = candidate && (candidate.isOffline?.() ?? !navigator.onLine);
+  const remaining = candidateEntitlement?.remainingPlans ?? quotaStatus?.remaining_plans ?? 0;
   const resetDateText = quotaStatus?.period_end
     ? new Date(quotaStatus.period_end).toLocaleDateString()
     : 'next billing cycle';
@@ -212,19 +327,21 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
         </p>
       </header>
 
-      {tierStatus === 'pro_active' && userId ? (
+      {tierStatus === 'pro_active' && userId && !candidateOffline ? (
         <section className="surface-card space-y-4 rounded-[14px] p-4">
           <div className="flex items-center justify-between text-xs">
             <span className="font-mono-tabular inline-flex items-center gap-2 font-medium text-[#34d399]">
               <span className="h-2 w-2 rounded-full bg-[#34d399]" aria-hidden="true" />
-              Pro Active
+              {candidate?.snapshot.phase === 'trialing' ? 'Trial active' : 'Pro Active'}
             </span>
             <span className="font-mono-tabular text-[#a8a59e]">
-              {remaining} / 3 plans · resets {resetDateText}
+              {candidate
+                ? `${remaining} AI plan${remaining === 1 ? '' : 's'} remaining`
+                : <>{remaining} / 3 plans · resets {resetDateText}</>}
             </span>
           </div>
 
-          <div className="grid grid-cols-3 gap-2" aria-hidden="true">
+          {!candidate && <div className="grid grid-cols-3 gap-2" aria-hidden="true">
             {[0, 1, 2].map((idx) => (
               <span
                 key={idx}
@@ -233,15 +350,17 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
                 }`}
               />
             ))}
-          </div>
+          </div>}
 
           <p className="text-xs text-[#78756e]">
-            Uses 1 of 3 monthly AI credits per completed 4-week plan. Failed attempts never count.
+            {candidate
+              ? 'Each completed 4-week plan uses one AI credit.'
+              : 'Uses 1 of 3 monthly AI credits per completed 4-week plan. Failed attempts never count.'}
           </p>
 
           <button
             type="button"
-            disabled={busy || remaining <= 0}
+            disabled={busy || remaining <= 0 || candidateEntitlement?.decision.canGenerateAi === false}
             onClick={() => void handleGenerateOneTap()}
             className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-5 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24] disabled:opacity-50"
           >
@@ -250,9 +369,16 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
 
           {remaining <= 0 && (
             <p className="text-xs text-[#fbbf24]">
-              Monthly limit reached (3/3 used). Resets {resetDateText}, or use Free Copy-Paste anytime below.
+              {candidate
+                ? 'No AI credits remaining. You can still use Copy-Paste below.'
+                : <>Monthly limit reached (3/3 used). Resets {resetDateText}, or use Free Copy-Paste anytime below.</>}
             </p>
           )}
+        </section>
+      ) : candidate ? (
+        <section className="surface-card space-y-3 p-4">
+          <p>Reconnect and verify your subscription to generate a plan.</p>
+          <button type="button" className="raised-control h-11 w-full" onClick={() => navigate('/settings')}>Account settings</button>
         </section>
       ) : (
         <section className="surface-card overflow-hidden rounded-[14px]">
@@ -311,7 +437,7 @@ export const ProGenerateScreen: React.FC<ProGenerateScreenProps> = ({
         onClick={() => navigate('/generate')}
         className="raised-control h-11 w-full rounded-[10px] px-4 text-sm font-medium text-[#f0efe9] transition-colors duration-150 hover:border-white/20"
       >
-        Use Free Copy-Paste Instead
+        {candidate ? 'Use Copy-Paste' : 'Use Free Copy-Paste Instead'}
       </button>
     </main>
   );

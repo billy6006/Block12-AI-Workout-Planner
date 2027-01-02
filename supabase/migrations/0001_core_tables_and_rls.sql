@@ -1,10 +1,7 @@
--- Block12 Stage 2 Core Schema, Constraints, Triggers, Comp Allowlist & Pro-Gated RLS
-
 CREATE SCHEMA IF NOT EXISTS private;
 REVOKE ALL ON SCHEMA private FROM PUBLIC, anon, authenticated;
 GRANT USAGE ON SCHEMA private TO service_role;
 
--- 1. Public user-scoped tables
 CREATE TABLE public.user_profiles (
   user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
   active_plan_id uuid NULL,
@@ -45,7 +42,6 @@ CREATE TABLE public.plan_reports (
 
 CREATE INDEX idx_plan_reports_user_created ON public.plan_reports(user_id, created_at);
 
--- Enforce max 20 plans per user with advisory lock serialization
 CREATE OR REPLACE FUNCTION public.enforce_max_plans_per_user()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -74,7 +70,6 @@ CREATE TRIGGER trg_enforce_max_plans_per_user
   FOR EACH ROW
   EXECUTE FUNCTION public.enforce_max_plans_per_user();
 
--- Enforce max 10 plan_reports per user per 24h with advisory lock serialization
 CREATE OR REPLACE FUNCTION public.enforce_plan_reports_rate_limit()
 RETURNS trigger
 LANGUAGE plpgsql
@@ -108,7 +103,6 @@ CREATE TRIGGER trg_enforce_plan_reports_rate_limit
   FOR EACH ROW
   EXECUTE FUNCTION public.enforce_plan_reports_rate_limit();
 
--- 2. Non-exposed private backend tables
 -- Dashboard-managed free-Pro allowlist (still capped at 3 AI plans/month)
 CREATE TABLE private.comped_emails (
   email text PRIMARY KEY CHECK (email = lower(btrim(email))),
@@ -184,7 +178,6 @@ CREATE TABLE private.stripe_webhook_events (
 
 CREATE INDEX idx_stripe_webhook_events_received ON private.stripe_webhook_events(received_at);
 
--- 3. Pro entitlement helper functions
 CREATE OR REPLACE FUNCTION private.is_comped_user(p_uid uuid)
 RETURNS boolean
 LANGUAGE sql
@@ -227,7 +220,6 @@ REVOKE ALL ON FUNCTION private.has_active_pro(uuid) FROM PUBLIC, anon, authentic
 GRANT EXECUTE ON FUNCTION private.is_comped_user(uuid) TO service_role;
 GRANT EXECUTE ON FUNCTION private.has_active_pro(uuid) TO service_role, authenticated;
 
--- 4. Per-command Pro-gated RLS on public tables
 ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.plans ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.plan_reports ENABLE ROW LEVEL SECURITY;

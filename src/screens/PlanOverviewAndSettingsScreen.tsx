@@ -8,7 +8,11 @@ import {
 import {
   computeSetVolume,
   formatCompactVolume,
+  formatDisplayWeight,
   formatWorkoutDescriptionUnits,
+  isSetEntryComplete,
+  isValidRepsInput,
+  isValidWeightInput,
 } from '../plans/unitFormat.ts';
 import {
   buildWorkoutSchedule,
@@ -18,12 +22,16 @@ import {
 } from '../plans/workoutCalendar.ts';
 import {
   exportFreeBackupJson,
+  getRestTimerState,
   listPlanExerciseLogs,
   listScopeExerciseLogs,
-  saveExerciseLog,
+  patchExerciseLogSet,
+  saveRestTimerState,
   type ExerciseLogRecord,
+  type PersistedRestTimerRecord,
   type ProfileRecord,
   type SetLogEntry,
+  type WorkspaceScope,
 } from '../services/localWorkspace.ts';
 import { formatSupportDiagnostics } from '../services/diagnostics.ts';
 import { openCustomerPortal } from '../services/stripeClient.ts';
@@ -31,27 +39,214 @@ import { isSupabaseConfigured } from '../services/supabaseClient.ts';
 import { SignOutGuardModal } from './AuthScreens.tsx';
 import { useAppStore, type SyncBadgeState } from '../state/appStore.tsx';
 
-export interface PlanOverviewAndSettingsScreenProps {
+interface PlanOverviewAndSettingsScreenProps {
   initialTab?: 'plan' | 'stats' | 'settings';
 }
 
 type LogMap = Record<string, ExerciseLogRecord>;
 
+interface PendingSetSave {
+  target: string;
+  scope: WorkspaceScope;
+  planId: string;
+  weekNumber: number;
+  exerciseId: string;
+  totalSets: number;
+  setIndex: number;
+  entry: SetLogEntry;
+  version: number;
+  epoch: number;
+  status: 'saving' | 'failed';
+}
+
 interface RestTimerState {
   exerciseName: string;
   totalSeconds: number;
-  remainingSeconds: number;
+  remainingMs: number;
+  endsAt: number | null;
   running: boolean;
+  paused: boolean;
   completed: boolean;
+  completionId: number;
 }
 
 const DEFAULT_REST_TIMER: RestTimerState = {
   exerciseName: 'Custom rest',
   totalSeconds: 60,
-  remainingSeconds: 60,
+  remainingMs: 60_000,
+  endsAt: null,
   running: false,
+  paused: false,
   completed: false,
+  completionId: 0,
 };
+
+function getRemainingMs(timer: RestTimerState, now: number): number {
+  if (!timer.running || timer.endsAt === null) {
+    return timer.remainingMs;
+  }
+  return Math.max(0, timer.endsAt - now);
+}
+
+function syncRunningTimer(prev: RestTimerState, now: number): RestTimerState {
+  if (!prev.running || prev.endsAt === null) return prev;
+  const remainingMs = Math.max(0, prev.endsAt - now);
+  if (remainingMs <= 0) {
+    return {
+      ...prev,
+      remainingMs: 0,
+      endsAt: null,
+      running: false,
+      paused: false,
+      completed: true,
+      completionId: prev.completionId + 1,
+    };
+  }
+  if (remainingMs === prev.remainingMs) return prev;
+  return { ...prev, remainingMs };
+}
+
+function restTimerStorageKey(scope: WorkspaceScope, planId: string): string {
+  return `block12:rest_timer:${scope}:${planId}`;
+}
+
+function isValidPersistedTimer(
+  value: unknown,
+  expectedPlanId: string
+): value is PersistedRestTimerRecord {
+  if (!value || typeof value !== 'object') return false;
+  const r = value as Partial<PersistedRestTimerRecord>;
+  return (
+    r.planId === expectedPlanId &&
+    typeof r.exerciseName === 'string' &&
+    typeof r.totalSeconds === 'number' &&
+    Number.isFinite(r.totalSeconds) &&
+    r.totalSeconds > 0 &&
+    typeof r.remainingMs === 'number' &&
+    Number.isFinite(r.remainingMs) &&
+    r.remainingMs >= 0 &&
+    (r.endsAt === null || (typeof r.endsAt === 'number' && Number.isFinite(r.endsAt))) &&
+    typeof r.running === 'boolean' &&
+    typeof r.paused === 'boolean' &&
+    typeof r.completed === 'boolean' &&
+    typeof r.muted === 'boolean' &&
+    typeof r.updatedAt === 'number'
+  );
+}
+
+function readLocalTimerMirror(
+  scope: WorkspaceScope,
+  planId: string
+): PersistedRestTimerRecord | null {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const raw = localStorage.getItem(restTimerStorageKey(scope, planId));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    return isValidPersistedTimer(parsed, planId) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLocalRecord(key: string, record: object): void {
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(key, JSON.stringify(record));
+    }
+  } catch {
+    return;
+  }
+}
+
+function pickNewestTimerRecord(
+  a: PersistedRestTimerRecord | null,
+  b: PersistedRestTimerRecord | null
+): PersistedRestTimerRecord | null {
+  if (!a) return b;
+  if (!b) return a;
+  return b.updatedAt > a.updatedAt ? b : a;
+}
+
+function hydrateRestTimer(
+  record: PersistedRestTimerRecord,
+  now: number
+): { state: RestTimerState; expiredWhileClosed: boolean } {
+  if (record.running && record.endsAt !== null) {
+    const remainingMs = Math.max(0, record.endsAt - now);
+    if (remainingMs <= 0) {
+      return {
+        state: {
+          exerciseName: record.exerciseName,
+          totalSeconds: record.totalSeconds,
+          remainingMs: 0,
+          endsAt: null,
+          running: false,
+          paused: false,
+          completed: true,
+          completionId: 1,
+        },
+        expiredWhileClosed: true,
+      };
+    }
+    return {
+      state: {
+        exerciseName: record.exerciseName,
+        totalSeconds: record.totalSeconds,
+        remainingMs,
+        endsAt: record.endsAt,
+        running: true,
+        paused: false,
+        completed: false,
+        completionId: 0,
+      },
+      expiredWhileClosed: false,
+    };
+  }
+  if (record.completed) {
+    return {
+      state: {
+        exerciseName: record.exerciseName,
+        totalSeconds: record.totalSeconds,
+        remainingMs: 0,
+        endsAt: null,
+        running: false,
+        paused: false,
+        completed: true,
+        completionId: 0,
+      },
+      expiredWhileClosed: false,
+    };
+  }
+  if (record.paused) {
+    return {
+      state: {
+        exerciseName: record.exerciseName,
+        totalSeconds: record.totalSeconds,
+        remainingMs: record.remainingMs,
+        endsAt: null,
+        running: false,
+        paused: true,
+        completed: false,
+        completionId: 0,
+      },
+      expiredWhileClosed: false,
+    };
+  }
+  return {
+    state: {
+      exerciseName: record.exerciseName,
+      totalSeconds: record.totalSeconds,
+      remainingMs: record.totalSeconds * 1000,
+      endsAt: null,
+      running: false,
+      paused: false,
+      completed: false,
+      completionId: 0,
+    },
+    expiredWhileClosed: false,
+  };
+}
 
 let sharedAudioCtx: AudioContext | null = null;
 
@@ -75,7 +270,7 @@ function unlockTimerAudio(): void {
       void ctx.resume();
     }
   } catch {
-    // Ignore audio context errors in restricted environments
+    return;
   }
 }
 
@@ -108,7 +303,7 @@ function playRestCompleteTone(): void {
       osc.stop(now + note.start + note.dur + 0.02);
     }
   } catch {
-    // Ignore audio playback errors in unsupported browsers
+    return;
   }
 }
 
@@ -133,7 +328,8 @@ function formatTimerSeconds(totalSec: number): string {
 
 function readStoredSession(
   planId: string,
-  profile: ProfileRecord | null
+  profile: ProfileRecord | null,
+  scope?: WorkspaceScope | null
 ): { week: number; day: number } | null {
   if (
     profile?.lastSelectedPlanId === planId &&
@@ -144,24 +340,27 @@ function readStoredSession(
   }
   try {
     if (typeof localStorage === 'undefined') return null;
-    const raw = localStorage.getItem(`block12:last_session:${planId}`);
+    const raw =
+      (scope ? localStorage.getItem(`block12:last_session:${scope}:${planId}`) : null) ??
+      localStorage.getItem(`block12:last_session:${planId}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { week?: unknown; day?: unknown };
     if (typeof parsed.week === 'number' && typeof parsed.day === 'number') {
       return { week: parsed.week, day: parsed.day };
     }
+    return null;
   } catch {
-    // Ignore storage access errors in restricted environments
+    return null;
   }
-  return null;
 }
 
 function resolveInitialWeekAndDay(
   plan: PlanDocument | null | undefined,
-  profile: ProfileRecord | null
+  profile: ProfileRecord | null,
+  scope?: WorkspaceScope | null
 ): { week: number; day: number } {
   if (!plan) return { week: 1, day: 1 };
-  const stored = readStoredSession(plan.id, profile);
+  const stored = readStoredSession(plan.id, profile, scope);
   if (stored) {
     const week = Math.min(plan.weeks.length, Math.max(1, Math.floor(stored.week)));
     const sessionCount = plan.weeks[week - 1]?.sessions.length ?? 1;
@@ -169,7 +368,7 @@ function resolveInitialWeekAndDay(
     return { week, day };
   }
   return {
-    week: computeProgramWeek(plan.activatedAt, Date.now(), plan.weeks.length),
+    week: computeProgramWeek(plan.activatedAt),
     day: 1,
   };
 }
@@ -197,114 +396,112 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     resetLocalWorkspace,
     syncNow,
     restoreFromCloud,
+    cancelPendingRestore,
     handleSignOut,
     navigate,
+    isWorkspaceMutationAllowed,
+    candidateEntitlement,
   } = useAppStore();
 
   const [tab, setTab] = useState<'plan' | 'stats' | 'settings'>(initialTab);
   const [confirmClear, setConfirmClear] = useState(false);
   const [showSignOutGuard, setShowSignOutGuard] = useState(false);
+  const [signOutError, setSignOutError] = useState<string | null>(null);
   const [settingsMsg, setSettingsMsg] = useState<string | null>(null);
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [pendingRestoreConfirm, setPendingRestoreConfirm] = useState<{
+    reason: 'empty_cloud_snapshot' | 'pending_local_changes' | 'local_cloud_conflict';
+    message: string;
+    confirmationToken: string;
+  } | null>(null);
+
+  useEffect(() => {
+    setPendingRestoreConfirm(null);
+    setConfirmClear(false);
+  }, [userId]);
 
   const SYNC_BADGE_LABELS: Record<SyncBadgeState, string> = {
     local_only: 'Saved on this device only',
     backed_up: 'Backed up',
     pending_sync: 'Saved on device · Waiting to back up',
+    sync_failed: 'Cloud backup failed — saved on device',
+    conflict_local_cloud: 'Device & cloud differ — local kept',
     paused_pro_lapsed: 'Cloud backup paused — renew Pro to sync & restore',
     paused_needs_reauth: 'Sign in to resume backup',
   };
   const [selectedWeek, setSelectedWeek] = useState<number>(
-    () => resolveInitialWeekAndDay(activePlan, profile).week
+    () => resolveInitialWeekAndDay(activePlan, profile, activeScope).week
   );
   const [selectedDay, setSelectedDay] = useState<number>(
-    () => resolveInitialWeekAndDay(activePlan, profile).day
+    () => resolveInitialWeekAndDay(activePlan, profile, activeScope).day
   );
   const [logRecords, setLogRecords] = useState<LogMap>({});
-  const [otherPlansVolume, setOtherPlansVolume] = useState<number>(0);
+  const [otherPlanLogs, setOtherPlanLogs] = useState<ExerciseLogRecord[]>([]);
+  const [logsState, setLogsState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [logsLoadedFor, setLogsLoadedFor] = useState<string | null>(null);
+  const [logsReloadNonce, setLogsReloadNonce] = useState(0);
+  const logRecordsRef = useRef<LogMap>({});
+  logRecordsRef.current = logRecords;
+  const pendingSavesRef = useRef<Map<string, PendingSetSave>>(new Map());
+  const saveEpochRef = useRef(0);
+  const saveVersionRef = useRef(0);
+  const isMountedRef = useRef(true);
+  const [saveStatus, setSaveStatus] = useState<'saved' | 'saving' | 'failed'>('saved');
   const [restTimer, setRestTimer] = useState<RestTimerState>(DEFAULT_REST_TIMER);
   const [timerMuted, setTimerMuted] = useState<boolean>(false);
+  const restTimerRef = useRef<RestTimerState>(DEFAULT_REST_TIMER);
+  const timerMutedRef = useRef<boolean>(false);
+  const restoringTimerRef = useRef<{ muted?: boolean } | null>(null);
+  const timerActionEpochRef = useRef(0);
+  const lastTimerUpdatedAtRef = useRef(0);
+  const lastAlertedCompletionIdRef = useRef(0);
+  restTimerRef.current = restTimer;
+  timerMutedRef.current = timerMuted;
 
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const calendarOpener = useRef<HTMLButtonElement>(null);
+  const calendarClose = useRef<HTMLButtonElement>(null);
   const [calOpen, setCalOpen] = useState(false);
-  const [calMonth, setCalMonth] = useState<Date>(() => {
-    const now = new Date();
-    return new Date(now.getFullYear(), now.getMonth(), 1);
-  });
-  const [calSelected, setCalSelected] = useState<string>(() => todayStr());
+  const [today, setToday] = useState(() => todayStr());
+  const [browsedMonth, setCalMonth] = useState<Date | null>(null);
+  const [pickedDate, setCalSelected] = useState<string | null>(null);
+  const calSelected = pickedDate ?? today;
+  const calMonth = browsedMonth ?? parseDate(calSelected);
+
+  useEffect(() => {
+    if (!calOpen) return;
+    const opener = calendarOpener.current;
+    calendarClose.current?.focus();
+    let timer: number;
+    const refreshDate = () => {
+      const now = new Date();
+      setToday(todayStr(now));
+      const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(refreshDate, midnight.getTime() - now.getTime());
+    };
+    refreshDate();
+    document.addEventListener('visibilitychange', refreshDate);
+    window.addEventListener('pageshow', refreshDate);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', refreshDate);
+      window.removeEventListener('pageshow', refreshDate);
+      opener?.focus();
+    };
+  }, [calOpen]);
 
   const inputRefs = useRef<Record<string, HTMLInputElement | null>>({});
 
   useEffect(() => {
     setTab(initialTab);
   }, [initialTab]);
-
-  useEffect(() => {
-    if (!activePlan) return;
-    const resolved = resolveInitialWeekAndDay(activePlan, profile);
-    setSelectedWeek(resolved.week);
-    setSelectedDay(resolved.day);
-    let mounted = true;
-    const loadLogs = async () => {
-      const [saved, allScopeLogs] = await Promise.all([
-        listPlanExerciseLogs(activeScope, activePlan.id),
-        listScopeExerciseLogs(activeScope),
-      ]);
-      if (!mounted) return;
-      const mapped: LogMap = {};
-      for (const rec of saved) {
-        mapped[logKey(rec.weekNumber, rec.exerciseId)] = rec;
-      }
-      let priorVolume = 0;
-      for (const rec of allScopeLogs) {
-        if (rec.planId === activePlan.id) continue;
-        for (const s of rec.sets) {
-          priorVolume += computeSetVolume(s.weight, s.reps);
-        }
-      }
-      setLogRecords(mapped);
-      setOtherPlansVolume(priorVolume);
-    };
-    void loadLogs();
-    return () => {
-      mounted = false;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeScope, activePlan?.id]);
-
-  useEffect(() => {
-    if (!restTimer.running) return;
-    const timerId = setInterval(() => {
-      setRestTimer((prev) => {
-        if (!prev.running) return prev;
-        if (prev.remainingSeconds <= 1) {
-          return { ...prev, remainingSeconds: 0, running: false, completed: true };
-        }
-        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
-      });
-    }, 1000);
-    return () => {
-      clearInterval(timerId);
-    };
-  }, [restTimer.running]);
-
-  useEffect(() => {
-    if (restTimer.completed && !timerMuted) {
-      playRestCompleteTone();
-    }
-  }, [restTimer.completed, timerMuted]);
-
-  const persistSession = (planId: string, week: number, day: number) => {
-    try {
-      if (typeof localStorage !== 'undefined') {
-        localStorage.setItem(
-          `block12:last_session:${planId}`,
-          JSON.stringify({ week, day })
-        );
-      }
-    } catch {
-      // Ignore storage access errors in restricted environments
-    }
-    void updateLastSelectedSession(planId, week, day);
-  };
 
   const displayUnits: DisplayUnits =
     profile?.intake?.displayUnits ??
@@ -313,14 +510,257 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     'imperial';
   const weightUnit = displayUnits === 'metric' ? 'kg' : 'lbs';
 
+  const currentLogTarget = activePlan && activeScope ? `${activeScope}::${activePlan.id}` : null;
+  const logsReady = Boolean(
+    activePlan && logsState === 'ready' && logsLoadedFor === currentLogTarget
+  );
+
+  const syncSaveStatus = (target: string | null) => {
+    let hasFailed = false;
+    let hasSaving = false;
+    if (target) {
+      for (const save of pendingSavesRef.current.values()) {
+        if (save.target !== target) continue;
+        if (save.status === 'failed') {
+          hasFailed = true;
+          break;
+        }
+        hasSaving = true;
+      }
+    }
+    setSaveStatus(hasFailed ? 'failed' : hasSaving ? 'saving' : 'saved');
+  };
+
+  useEffect(() => {
+    saveEpochRef.current += 1;
+    pendingSavesRef.current.clear();
+    setSaveStatus('saved');
+    logRecordsRef.current = {};
+    setLogRecords({});
+    setOtherPlanLogs([]);
+    setLogsLoadedFor(null);
+    setLogsState(activePlan ? 'loading' : 'ready');
+    if (!activePlan || !activeScope) return;
+    const resolved = resolveInitialWeekAndDay(activePlan, profile, activeScope);
+    setSelectedWeek(resolved.week);
+    setSelectedDay(resolved.day);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeScope, activePlan?.id]);
+
+  useEffect(() => {
+    if (!activePlan || !currentLogTarget || !activeScope) return;
+    let mounted = true;
+    setLogsState('loading');
+    const loadLogs = async () => {
+      try {
+        const [saved, allScopeLogs] = await Promise.all([
+          listPlanExerciseLogs(activeScope, activePlan.id),
+          listScopeExerciseLogs(activeScope),
+        ]);
+        if (!mounted) return;
+        const mapped: LogMap = {};
+        for (const rec of saved) {
+          mapped[logKey(rec.weekNumber, rec.exerciseId)] = rec;
+        }
+        for (const save of pendingSavesRef.current.values()) {
+          if (save.target !== currentLogTarget) continue;
+          const key = logKey(save.weekNumber, save.exerciseId);
+          const existing = mapped[key];
+          const baseSets = existing?.sets ?? [];
+          const len = Math.max(save.totalSets, baseSets.length, save.setIndex + 1);
+          const nextSets: SetLogEntry[] = Array.from({ length: len }, (_, i) => {
+            return baseSets[i] ?? { setNumber: i + 1, weight: '', reps: '' };
+          });
+          nextSets[save.setIndex] = save.entry;
+          mapped[key] = {
+            scope: save.scope,
+            planId: save.planId,
+            weekNumber: save.weekNumber,
+            exerciseId: save.exerciseId,
+            sets: nextSets,
+            updatedAt: existing?.updatedAt ?? new Date().toISOString(),
+          };
+        }
+        logRecordsRef.current = mapped;
+        setLogRecords(mapped);
+        setOtherPlanLogs(allScopeLogs.filter((rec) => rec.planId !== activePlan.id));
+        setLogsLoadedFor(currentLogTarget);
+        setLogsState('ready');
+        syncSaveStatus(currentLogTarget);
+      } catch {
+        if (!mounted) return;
+        setLogsLoadedFor(null);
+        setLogsState('error');
+      }
+    };
+    void loadLogs();
+    return () => {
+      mounted = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeScope, activePlan?.id, displayUnits, logsReloadNonce]);
+
+  const persistTimerRecord = (
+    scope: WorkspaceScope,
+    planId: string,
+    nextTimer: RestTimerState,
+    nextMuted: boolean
+  ) => {
+    const updatedAt = Math.max(Date.now(), lastTimerUpdatedAtRef.current + 1);
+    lastTimerUpdatedAtRef.current = updatedAt;
+    const record: PersistedRestTimerRecord = {
+      planId,
+      exerciseName: nextTimer.exerciseName,
+      totalSeconds: nextTimer.totalSeconds,
+      remainingMs: nextTimer.remainingMs,
+      endsAt: nextTimer.endsAt,
+      running: nextTimer.running,
+      paused: nextTimer.paused,
+      completed: nextTimer.completed,
+      muted: nextMuted,
+      updatedAt,
+    };
+    saveLocalRecord(restTimerStorageKey(scope, planId), record);
+    if (!isWorkspaceMutationAllowed(scope)) return;
+    void saveRestTimerState(scope, record).catch(() => undefined);
+  };
+
+  const applyTimerState = (
+    updater: (prev: RestTimerState) => RestTimerState,
+    nextMuted = timerMutedRef.current
+  ) => {
+    timerActionEpochRef.current += 1;
+    restoringTimerRef.current = null;
+    const next = updater(restTimerRef.current);
+    restTimerRef.current = next;
+    setRestTimer(next);
+    if (activePlan && activeScope) {
+      persistTimerRecord(activeScope, activePlan.id, next, nextMuted);
+    }
+  };
+
+  useEffect(() => {
+    timerActionEpochRef.current += 1;
+    const restoreEpoch = timerActionEpochRef.current;
+    lastAlertedCompletionIdRef.current = 0;
+    restTimerRef.current = DEFAULT_REST_TIMER;
+    timerMutedRef.current = false;
+    setRestTimer(DEFAULT_REST_TIMER);
+    setTimerMuted(false);
+
+    if (!activePlan || !activeScope) return;
+    const planId = activePlan.id;
+    let mounted = true;
+
+    const restore: { muted?: boolean } = {};
+    restoringTimerRef.current = restore;
+
+    const applyRecord = (record: PersistedRestTimerRecord) => {
+      if (record.updatedAt > lastTimerUpdatedAtRef.current) {
+        lastTimerUpdatedAtRef.current = record.updatedAt;
+      }
+      const { state, expiredWhileClosed } = hydrateRestTimer(record, Date.now());
+      restTimerRef.current = state;
+      const muted = restore.muted ?? record.muted;
+      timerMutedRef.current = muted;
+      setRestTimer(state);
+      setTimerMuted(muted);
+      if (expiredWhileClosed || muted !== record.muted) {
+        persistTimerRecord(activeScope, planId, state, muted);
+      }
+    };
+
+    const mirrored = readLocalTimerMirror(activeScope, planId);
+
+    void getRestTimerState(activeScope)
+      .catch(() => undefined)
+      .then((stored) => {
+        if (!mounted || timerActionEpochRef.current !== restoreEpoch) return;
+        restoringTimerRef.current = null;
+        const validIdb = stored && isValidPersistedTimer(stored, planId) ? stored : null;
+        const winner = pickNewestTimerRecord(mirrored, validIdb);
+        if (winner) {
+          applyRecord(winner);
+        } else if (restore.muted !== undefined) {
+          persistTimerRecord(activeScope, planId, DEFAULT_REST_TIMER, restore.muted);
+        }
+      });
+
+    return () => {
+      mounted = false;
+      restoringTimerRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeScope, activePlan?.id]);
+
+  useEffect(() => {
+    if (!restTimer.running) return;
+    const sync = () => {
+      const prev = restTimerRef.current;
+      const next = syncRunningTimer(prev, Date.now());
+      if (next !== prev) {
+        restTimerRef.current = next;
+        setRestTimer(next);
+        if (next.completed && activePlan && activeScope) {
+          persistTimerRecord(activeScope, activePlan.id, next, timerMutedRef.current);
+        }
+      }
+    };
+    const handleVisibility = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        sync();
+      }
+    };
+    const timerId = setInterval(sync, 250);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibility);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('focus', sync);
+      window.addEventListener('pageshow', sync);
+    }
+    return () => {
+      clearInterval(timerId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibility);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('focus', sync);
+        window.removeEventListener('pageshow', sync);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [restTimer.running, activeScope, activePlan?.id]);
+
+  useEffect(() => {
+    if (
+      restTimer.completed &&
+      restTimer.completionId > lastAlertedCompletionIdRef.current
+    ) {
+      lastAlertedCompletionIdRef.current = restTimer.completionId;
+      if (!timerMuted) {
+        playRestCompleteTone();
+      }
+    }
+  }, [restTimer.completed, restTimer.completionId, timerMuted]);
+
+  const persistSession = (planId: string, week: number, day: number) => {
+    const key = activeScope
+      ? `block12:last_session:${activeScope}:${planId}`
+      : `block12:last_session:${planId}`;
+    saveLocalRecord(key, { week, day });
+    void updateLastSelectedSession(planId, week, day);
+  };
+
   const schedule = useMemo(() => {
     if (!activePlan) return null;
     return buildWorkoutSchedule(
       activePlan,
       Object.values(logRecords),
-      profile?.programStartDate
+      profile?.programStartDate,
+      today
     );
-  }, [activePlan, logRecords, profile?.programStartDate]);
+  }, [activePlan, logRecords, profile?.programStartDate, today]);
 
   const getSessionStatus = (
     weekNumber: number,
@@ -335,7 +775,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
       const exSets = logRecords[logKey(weekNumber, ex.exerciseId)]?.sets ?? [];
       for (let i = 0; i < ex.sets; i++) {
         const entry = exSets[i];
-        if (entry?.weight.trim() && entry?.reps.trim()) {
+        if (isSetEntryComplete(entry)) {
           filledSets++;
         }
       }
@@ -370,6 +810,54 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     return null;
   };
 
+  const persistSlotSave = (slotKey: string, save: PendingSetSave) => {
+    if (!isWorkspaceMutationAllowed(save.scope)) return;
+    void patchExerciseLogSet({
+      scope: save.scope,
+      planId: save.planId,
+      weekNumber: save.weekNumber,
+      exerciseId: save.exerciseId,
+      totalSets: save.totalSets,
+      setIndex: save.setIndex,
+      patch: {
+        weight: save.entry.weight,
+        reps: save.entry.reps,
+        weightUnit: save.entry.weightUnit,
+      },
+      updatedAt: new Date().toISOString(),
+    })
+      .then(() => {
+        if (!isMountedRef.current || saveEpochRef.current !== save.epoch) return;
+        if (pendingSavesRef.current.get(slotKey)?.version !== save.version) return;
+        pendingSavesRef.current.delete(slotKey);
+        syncSaveStatus(save.target);
+      })
+      .catch(() => {
+        if (!isMountedRef.current || saveEpochRef.current !== save.epoch) return;
+        const current = pendingSavesRef.current.get(slotKey);
+        if (!current || current.version !== save.version) return;
+        pendingSavesRef.current.set(slotKey, { ...current, status: 'failed' });
+        syncSaveStatus(save.target);
+      });
+  };
+
+  const retryFailedSaves = () => {
+    if (!currentLogTarget) return;
+    const toRetry: Array<[string, PendingSetSave]> = [];
+    for (const [slotKey, save] of pendingSavesRef.current.entries()) {
+      if (save.target === currentLogTarget && save.status === 'failed') {
+        const updated: PendingSetSave = { ...save, status: 'saving' };
+        pendingSavesRef.current.set(slotKey, updated);
+        toRetry.push([slotKey, updated]);
+      }
+    }
+    if (toRetry.length === 0) return;
+    syncSaveStatus(currentLogTarget);
+    for (const [slotKey, save] of toRetry) {
+      persistSlotSave(slotKey, save);
+    }
+  };
+
   const updateSetEntry = (
     exerciseId: string,
     totalSets: number,
@@ -377,58 +865,95 @@ export const PlanOverviewAndSettingsScreen: React.FC<
     patch: Partial<SetLogEntry>,
     restMeta?: { exerciseName: string; restSeconds: number }
   ) => {
-    if (!activePlan) return;
+    if (
+      !activePlan ||
+      !logsReady ||
+      !currentLogTarget ||
+      !activeScope ||
+      !isWorkspaceMutationAllowed(activeScope)
+    ) {
+      return;
+    }
     const key = logKey(selectedWeek, exerciseId);
-    const prevSets = logRecords[key]?.sets ?? [];
+    const prevSets = logRecordsRef.current[key]?.sets ?? [];
     const current: SetLogEntry[] = Array.from({ length: totalSets }, (_, i) => {
       return prevSets[i] ?? { setNumber: i + 1, weight: '', reps: '' };
     });
 
     const prevEntry = current[setIdx];
-    const wasDone = Boolean(prevEntry.weight.trim() && prevEntry.reps.trim());
+    const wasDone = isSetEntryComplete(prevEntry);
     const nextEntry = {
       ...prevEntry,
       ...patch,
     };
-    const isNowDone = Boolean(nextEntry.weight.trim() && nextEntry.reps.trim());
+    // A pending edit can outlive a unit change, including for logs saved before weightUnit existed.
+    if (nextEntry.weight.trim() && !nextEntry.weightUnit) {
+      nextEntry.weightUnit = displayUnits;
+    }
+    const isNowDone = isSetEntryComplete(nextEntry);
     current[setIdx] = nextEntry;
 
+    const updatedAt = new Date().toISOString();
     const nextRecord: ExerciseLogRecord = {
       scope: activeScope,
       planId: activePlan.id,
       weekNumber: selectedWeek,
       exerciseId,
       sets: current,
-      updatedAt: new Date().toISOString(),
+      updatedAt,
     };
 
-    setLogRecords((prev) => ({
-      ...prev,
+    logRecordsRef.current = {
+      ...logRecordsRef.current,
       [key]: nextRecord,
-    }));
+    };
+    setLogRecords(logRecordsRef.current);
 
     if (!wasDone && isNowDone && restMeta && restMeta.restSeconds > 0) {
       unlockTimerAudio();
-      setRestTimer({
+      const durationMs = restMeta.restSeconds * 1000;
+      const now = Date.now();
+      applyTimerState((prev) => ({
         exerciseName: restMeta.exerciseName,
         totalSeconds: restMeta.restSeconds,
-        remainingSeconds: restMeta.restSeconds,
+        remainingMs: durationMs,
+        endsAt: now + durationMs,
         running: true,
+        paused: false,
         completed: false,
-      });
+        completionId: prev.completionId,
+      }));
     }
 
-    void saveExerciseLog(nextRecord);
+    const slotKey = `${currentLogTarget}::${selectedWeek}::${exerciseId}::${setIdx}`;
+    const version = ++saveVersionRef.current;
+    const pendingSave: PendingSetSave = {
+      target: currentLogTarget,
+      scope: activeScope,
+      planId: activePlan.id,
+      weekNumber: selectedWeek,
+      exerciseId,
+      totalSets,
+      setIndex: setIdx,
+      entry: nextEntry,
+      version,
+      epoch: saveEpochRef.current,
+      status: 'saving',
+    };
+    pendingSavesRef.current.set(slotKey, pendingSave);
+    syncSaveStatus(currentLogTarget);
+    persistSlotSave(slotKey, pendingSave);
   };
 
   const openCalendar = () => {
-    const now = new Date();
-    setCalMonth(new Date(now.getFullYear(), now.getMonth(), 1));
-    setCalSelected(todayStr(now));
+    setToday(todayStr());
+    setCalMonth(null);
+    setCalSelected(null);
     setCalOpen(true);
   };
 
   const handleExportJson = async () => {
+    if (!activeScope) return;
     const json = await exportFreeBackupJson(activeScope);
     const blob = new Blob([json], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -454,7 +979,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         const exSets = logRecords[logKey(selectedWeek, ex.exerciseId)]?.sets ?? [];
         let done = 0;
         for (let i = 0; i < ex.sets; i++) {
-          if (exSets[i]?.weight.trim() && exSets[i]?.reps.trim()) {
+          if (isSetEntryComplete(exSets[i])) {
             done++;
           }
         }
@@ -466,6 +991,21 @@ export const PlanOverviewAndSettingsScreen: React.FC<
       ? Math.round((completedSetsInSession / totalSetsInSession) * 100)
       : 0;
 
+  const otherPlansVolume = useMemo(() => {
+    let priorVolume = 0;
+    for (const rec of otherPlanLogs) {
+      for (const s of rec.sets) {
+        priorVolume += computeSetVolume(
+          s.weight,
+          s.reps,
+          s.weightUnit ?? displayUnits,
+          displayUnits
+        );
+      }
+    }
+    return priorVolume;
+  }, [otherPlanLogs, displayUnits]);
+
   const dayVolume = currentSession
     ? currentSession.exercises.reduce((sum, ex) => {
         const exSets = logRecords[logKey(selectedWeek, ex.exerciseId)]?.sets ?? [];
@@ -473,7 +1013,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
         for (let i = 0; i < ex.sets; i++) {
           const entry = exSets[i];
           if (entry) {
-            exVol += computeSetVolume(entry.weight, entry.reps);
+            exVol += computeSetVolume(
+              entry.weight,
+              entry.reps,
+              entry.weightUnit ?? displayUnits,
+              displayUnits
+            );
           }
         }
         return sum + exVol;
@@ -483,23 +1028,39 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   const activePlanVolume = Object.values(logRecords).reduce((sum, rec) => {
     let recVol = 0;
     for (const s of rec.sets) {
-      recVol += computeSetVolume(s.weight, s.reps);
+      recVol += computeSetVolume(
+        s.weight,
+        s.reps,
+        s.weightUnit ?? displayUnits,
+        displayUnits
+      );
     }
     return sum + recVol;
   }, 0);
 
   const allTimeVolume = otherPlansVolume + activePlanVolume;
+  const displayRemainingSeconds = Math.ceil(restTimer.remainingMs / 1000);
 
   const syncDotColor =
-    syncBadgeState === 'backed_up'
-      ? 'bg-[#34d399]'
-      : syncBadgeState === 'pending_sync'
+    saveStatus === 'failed'
+      ? 'bg-[#fb7185]'
+      : saveStatus === 'saving'
         ? 'bg-[#f59e0b]'
-        : syncBadgeState === 'local_only'
-          ? 'bg-[#78756e]'
-          : 'bg-[#fb7185]';
+        : syncBadgeState === 'backed_up'
+          ? 'bg-[#34d399]'
+          : syncBadgeState === 'pending_sync' || syncBadgeState === 'conflict_local_cloud'
+            ? 'bg-[#f59e0b]'
+            : syncBadgeState === 'local_only'
+              ? 'bg-[#78756e]'
+              : 'bg-[#fb7185]';
 
-  const today = todayStr();
+  const syncStatusLabel =
+    saveStatus === 'failed'
+      ? 'Unsaved workout edits'
+      : saveStatus === 'saving'
+        ? 'Saving workout edits…'
+        : SYNC_BADGE_LABELS[syncBadgeState];
+
   const calYear = calMonth.getFullYear();
   const calMonthIdx = calMonth.getMonth();
   const firstDow = new Date(calYear, calMonthIdx, 1).getDay();
@@ -523,7 +1084,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
   return (
     <main
       className={`mx-auto max-w-md space-y-6 px-5 py-8 ${
-        showTimerBar ? 'pb-28' : ''
+        showTimerBar ? 'pb-28 max-[380px]:pb-40' : ''
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] pb-4">
@@ -574,7 +1135,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
 
         <span className="font-mono-tabular inline-flex items-center gap-2 text-[11px] text-[#a8a59e]">
           <span className={`h-2 w-2 shrink-0 rounded-full ${syncDotColor}`} aria-hidden="true" />
-          <span>{SYNC_BADGE_LABELS[syncBadgeState]}</span>
+          <span>{syncStatusLabel}</span>
         </span>
       </div>
 
@@ -596,6 +1157,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
+                      ref={calendarOpener}
                       aria-label="Open calendar"
                       onClick={openCalendar}
                       className="raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg text-[#fbbf24] transition-colors duration-150 hover:border-amber-500/40"
@@ -704,13 +1266,47 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 </div>
               </header>
 
+              {logsState === 'error' && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-3 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] px-3 py-2 text-xs text-[#fb7185]"
+                >
+                  <span>Unable to load saved workout logs. Editing is paused to protect your history.</span>
+                  <button
+                    type="button"
+                    onClick={() => setLogsReloadNonce((n) => n + 1)}
+                    className="shrink-0 font-semibold text-[#fbbf24] underline"
+                  >
+                    Retry
+                  </button>
+                </div>
+              )}
+
+              {saveStatus === 'failed' && (
+                <div
+                  role="alert"
+                  className="flex items-center justify-between gap-3 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] px-3 py-2 text-xs text-[#fb7185]"
+                >
+                  <span>
+                    Couldn&apos;t save your latest workout edit on this device. Your edit is kept here so you can retry.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={retryFailedSaves}
+                    className="shrink-0 font-semibold text-[#fbbf24] underline"
+                  >
+                    Retry Save
+                  </button>
+                </div>
+              )}
+
               <div className="space-y-3">
                 {currentSession.exercises.map((ex, exIdx) => {
                   const key = logKey(selectedWeek, ex.exerciseId);
                   const exSets = logRecords[key]?.sets ?? [];
                   let completedExSets = 0;
                   for (let i = 0; i < ex.sets; i++) {
-                    if (exSets[i]?.weight.trim() && exSets[i]?.reps.trim()) {
+                    if (isSetEntryComplete(exSets[i])) {
                       completedExSets++;
                     }
                   }
@@ -769,13 +1365,18 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                             weight: '',
                             reps: '',
                           };
-                          const isSetDone = Boolean(
-                            entry.weight.trim() && entry.reps.trim()
-                          );
+                          const isSetDone = isSetEntryComplete(entry);
+                          const weightInvalid =
+                            Boolean(entry.weight.trim()) && !isValidWeightInput(entry.weight);
+                          const repsInvalid =
+                            Boolean(entry.reps.trim()) && !isValidRepsInput(entry.reps);
                           const prevEntry = setIdx > 0 ? exSets[setIdx - 1] : undefined;
                           const canPastePrev = Boolean(
                             prevEntry &&
-                              (prevEntry.weight.trim() || prevEntry.reps.trim())
+                              (prevEntry.weight.trim() || prevEntry.reps.trim()) &&
+                              (!prevEntry.weight.trim() ||
+                                isValidWeightInput(prevEntry.weight)) &&
+                              (!prevEntry.reps.trim() || isValidRepsInput(prevEntry.reps))
                           );
                           const restMeta = {
                             exerciseName: ex.name,
@@ -789,7 +1390,9 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                               className={`grid grid-cols-[32px_1fr_1fr_52px] items-center gap-2 border-t border-l-2 border-white/[0.06] px-4 py-2 transition-[background-color,border-color] duration-150 ${
                                 isSetDone
                                   ? 'border-l-[#34d399] bg-[#10b981]/[0.08]'
-                                  : 'border-l-transparent'
+                                  : weightInvalid || repsInvalid
+                                    ? 'border-l-[#fb7185] bg-[#f43f5e]/[0.06]'
+                                    : 'border-l-transparent'
                               }`}
                             >
                               <span
@@ -807,17 +1410,28 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   ] = el;
                                 }}
                                 aria-label={`${ex.name} Set ${setIdx + 1} weight`}
+                                aria-invalid={weightInvalid || undefined}
                                 type="text"
                                 inputMode="decimal"
                                 enterKeyHint="next"
+                                disabled={!logsReady}
                                 placeholder={`Weight (${weightUnit})`}
-                                value={entry.weight}
+                                value={formatDisplayWeight(
+                                  entry.weight,
+                                  entry.weightUnit,
+                                  displayUnits
+                                )}
                                 onChange={(e) =>
                                   updateSetEntry(
                                     ex.exerciseId,
                                     ex.sets,
                                     setIdx,
-                                    { weight: e.target.value },
+                                    {
+                                      weight: e.target.value,
+                                      weightUnit: e.target.value.trim()
+                                        ? displayUnits
+                                        : undefined,
+                                    },
                                     restMeta
                                   )
                                 }
@@ -830,9 +1444,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   }
                                 }}
                                 className={`font-mono-tabular h-9 w-full rounded-lg border bg-[#121110] px-2 text-[13px] text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none ${
-                                  isSetDone
-                                    ? 'border-[#34d399]/30'
-                                    : 'border-white/[0.08]'
+                                  weightInvalid
+                                    ? 'border-[#fb7185]/60'
+                                    : isSetDone
+                                      ? 'border-[#34d399]/30'
+                                      : 'border-white/[0.08]'
                                 }`}
                               />
 
@@ -843,9 +1459,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   ] = el;
                                 }}
                                 aria-label={`${ex.name} Set ${setIdx + 1} reps`}
+                                aria-invalid={repsInvalid || undefined}
                                 type="text"
                                 inputMode="numeric"
                                 enterKeyHint="next"
+                                disabled={!logsReady}
                                 placeholder={ex.repRange}
                                 value={entry.reps}
                                 onChange={(e) =>
@@ -866,9 +1484,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                   }
                                 }}
                                 className={`font-mono-tabular h-9 w-full rounded-lg border bg-[#121110] px-2 text-[13px] text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none ${
-                                  isSetDone
-                                    ? 'border-[#34d399]/30'
-                                    : 'border-white/[0.08]'
+                                  repsInvalid
+                                    ? 'border-[#fb7185]/60'
+                                    : isSetDone
+                                      ? 'border-[#34d399]/30'
+                                      : 'border-white/[0.08]'
                                 }`}
                               />
 
@@ -879,12 +1499,21 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                               ) : canPastePrev && prevEntry ? (
                                 <button
                                   type="button"
-                                  aria-label={`Paste prev (${prevEntry.weight || '0'} x ${
-                                    prevEntry.reps || '0'
-                                  })`}
-                                  title={`Paste prev (${prevEntry.weight || '0'} x ${
-                                    prevEntry.reps || '0'
-                                  })`}
+                                  disabled={!logsReady}
+                                  aria-label={`Paste prev (${
+                                    formatDisplayWeight(
+                                      prevEntry.weight,
+                                      prevEntry.weightUnit,
+                                      displayUnits
+                                    ) || '0'
+                                  } x ${prevEntry.reps || '0'})`}
+                                  title={`Paste prev (${
+                                    formatDisplayWeight(
+                                      prevEntry.weight,
+                                      prevEntry.weightUnit,
+                                      displayUnits
+                                    ) || '0'
+                                  } x ${prevEntry.reps || '0'})`}
                                   onClick={() => {
                                     updateSetEntry(
                                       ex.exerciseId,
@@ -892,6 +1521,9 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                       setIdx,
                                       {
                                         weight: prevEntry.weight,
+                                        weightUnit:
+                                          prevEntry.weightUnit ??
+                                          (prevEntry.weight.trim() ? displayUnits : undefined),
                                         reps: prevEntry.reps,
                                       },
                                       restMeta
@@ -908,6 +1540,16 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                                 <span className="font-mono-tabular text-right text-[11px] text-[#78756e]">
                                   —
                                 </span>
+                              )}
+
+                              {(weightInvalid || repsInvalid) && (
+                                <p className="col-span-4 text-[11px] text-[#fb7185]">
+                                  {weightInvalid && repsInvalid
+                                    ? 'Enter a valid weight (number or BW) and whole-number reps.'
+                                    : weightInvalid
+                                      ? 'Enter a valid weight (number or BW).'
+                                      : 'Enter positive whole-number reps.'}
+                                </p>
                               )}
                             </div>
                           );
@@ -1057,7 +1699,11 @@ export const PlanOverviewAndSettingsScreen: React.FC<
             <div>
               <h2 className="text-sm font-semibold text-[#f0efe9]">Local Backup &amp; Data</h2>
               <p className="mt-1 text-xs text-[#78756e]">
-                Free plans stay inside browser storage on this device. Export a backup copy before clearing browser site data.
+                {tierStatus === 'pro_active'
+                  ? 'Workout history, including your sets, weights and reps, is saved in this browser on this device and is not included in cloud sync. Pro cloud backup currently covers eligible plans and profile data. Clearing local data can permanently remove workout history and unsynced changes.'
+                  : tierStatus === 'pro_canceled'
+                    ? 'Workout history, including your sets, weights and reps, is saved in this browser on this device and is not included in cloud sync. Cloud backup is paused while Pro is inactive, so clearing local data can permanently remove workout history and unsynced changes.'
+                    : 'Your plans, setup answers, and workout history, including sets, weights and reps, are saved in this browser on this device and are not synced to the cloud. Clearing local data can permanently remove workout history and unsynced changes.'}
               </p>
             </div>
             <button
@@ -1067,6 +1713,9 @@ export const PlanOverviewAndSettingsScreen: React.FC<
             >
               Export local backup (.json)
             </button>
+            <p className="text-xs text-[#78756e]">
+              JSON export downloads a copy of your profile, setup answers, saved workout plans, and exercise logs. Importing an account backup back into the app is not available yet, so keep this file as a personal record before clearing local data or changing devices.
+            </p>
 
             {!confirmClear ? (
               <button
@@ -1077,17 +1726,37 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 Clear local data
               </button>
             ) : (
-              <div className="space-y-3 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3">
-                <p className="text-xs text-[#f0efe9]">
-                  Remove all local Free plans and setup answers on this device?
-                </p>
+              <div
+                role="alertdialog"
+                aria-label="Confirm clearing local data"
+                className="space-y-3 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3"
+              >
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-[#f0efe9]">
+                    Clear this account&apos;s local data?
+                  </p>
+                  {userEmail && (
+                    <p className="font-mono-tabular text-[11px] text-[#a8a59e]">
+                      Account: {userEmail}
+                    </p>
+                  )}
+                  <p className="text-xs text-[#f0efe9]">
+                    This removes only this account&apos;s active and archived plans, setup answers, workout history, recorded sets, weights, reps, and pending or failed sync changes from this browser on this device.
+                  </p>
+                  <p className="text-xs text-[#fbbf24]">
+                    Device-only workout history and unsynced changes may be permanently lost.
+                  </p>
+                  <p className="text-xs text-[#a8a59e]">
+                    Your account and existing cloud records will not be deleted.
+                  </p>
+                </div>
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
                     onClick={() => void resetLocalWorkspace()}
                     className="h-9 rounded-lg bg-[#fb7185] px-3 text-xs font-semibold text-[#10100f]"
                   >
-                    Confirm Clear
+                    Delete local data
                   </button>
                   <button
                     type="button"
@@ -1116,35 +1785,135 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 </p>
               )}
 
+              {pendingRestoreConfirm && (
+                <div
+                  role="alert"
+                  className="space-y-2 rounded-lg border border-[#f59e0b]/35 bg-[#f59e0b]/[0.08] p-3 text-xs text-[#f0efe9]"
+                >
+                  <p>{pendingRestoreConfirm.message}</p>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      disabled={restoreBusy}
+                      onClick={() => {
+                        cancelPendingRestore();
+                        setPendingRestoreConfirm(null);
+                        setSettingsMsg('Restore canceled. Local data was preserved.');
+                      }}
+                      className="raised-control h-9 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] disabled:opacity-50"
+                    >
+                      Keep Local Data
+                    </button>
+                    <button
+                      type="button"
+                      disabled={restoreBusy}
+                      onClick={() => {
+                        const token = pendingRestoreConfirm.confirmationToken;
+                        setRestoreBusy(true);
+                        void restoreFromCloud({ confirmationToken: token })
+                          .then((res) => {
+                            if (res.status === 'committed_account_changed') return;
+                            if (res.status === 'restored') {
+                              setPendingRestoreConfirm(null);
+                              setSettingsMsg('Restored latest plans from cloud backup.');
+                            } else if (res.status === 'needs_confirmation') {
+                              setPendingRestoreConfirm({
+                                reason: res.reason,
+                                message: res.message,
+                                confirmationToken: res.confirmationToken,
+                              });
+                              setSettingsMsg(null);
+                            } else {
+                              setPendingRestoreConfirm(null);
+                              setSettingsMsg(res.message);
+                            }
+                          })
+                          .finally(() => setRestoreBusy(false));
+                      }}
+                      className="h-9 rounded-[10px] border border-[#fb7185]/40 bg-[#f43f5e]/[0.16] px-3 text-xs font-semibold text-[#fb7185] disabled:opacity-50"
+                    >
+                      Overwrite Local Data
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {userId ? (
                 <div className="space-y-2">
                   {tierStatus === 'pro_active' && (
                     <>
                       <p className="font-mono-tabular text-xs text-[#34d399]">
-                        Pro Active · {quotaStatus?.remaining_plans ?? 3} of 3 AI plans remaining this cycle
+                        {candidateEntitlement
+                          ? `${candidateEntitlement.remainingPlans} AI plan${candidateEntitlement.remainingPlans === 1 ? '' : 's'} remaining`
+                          : <>Pro Active · {quotaStatus?.remaining_plans ?? 3} of 3 AI plans remaining this cycle</>}
                       </p>
+                      {syncBadgeState === 'conflict_local_cloud' && (
+                        <p
+                          role="status"
+                          className="rounded-lg border border-[#f59e0b]/35 bg-[#f59e0b]/[0.08] p-3 text-xs leading-relaxed text-[#fbbf24]"
+                        >
+                          This device and your cloud backup contain different workout data. Your local plans and logs were kept. Continue using this device or tap Restore from Cloud to review and confirm replacing local data.
+                        </p>
+                      )}
                       <div className="grid grid-cols-2 gap-2">
                         <button
                           type="button"
+                          disabled={syncBadgeState === 'conflict_local_cloud'}
                           onClick={() =>
-                            void syncNow().then((res) =>
-                              setSettingsMsg(
-                                res ? `Sync status: ${res.state}` : 'Nothing pending to sync.'
-                              )
-                            )
+                            void syncNow().then((res) => {
+                              if (!res) {
+                                setSettingsMsg('No pending plan changes to sync.');
+                              } else if (res.state === 'canceled') {
+                                return;
+                              } else if (res.state === 'backed_up') {
+                                setSettingsMsg('Your plans and profile are backed up. Exercise logs remain on this device.');
+                              } else if (res.state === 'local_only' || res.state === 'nothing_to_sync') {
+                                setSettingsMsg('Saved on this device only. No cloud backup was uploaded.');
+                              } else if (res.state === 'sync_failed') {
+                                setSettingsMsg('Some cloud updates failed. Your local plans and logs were kept on this device.');
+                              } else if (res.state === 'pending_sync') {
+                                setSettingsMsg('Changes are saved on this device and waiting to back up.');
+                              } else if (res.state === 'conflict_local_cloud') {
+                                setSettingsMsg('Your device and cloud backup differ. Review Restore from Cloud before syncing.');
+                              } else if (res.state === 'restored_from_cloud') {
+                                setSettingsMsg('Restored latest plans from cloud backup.');
+                              } else if (res.state === 'paused_needs_reauth') {
+                                setSettingsMsg('Please sign in again to resume cloud backup.');
+                              } else if (res.state === 'paused_pro_lapsed') {
+                                setSettingsMsg('Cloud backup is paused. Renew Pro to sync and restore.');
+                              }
+                            })
                           }
-                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20"
+                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20 disabled:opacity-50"
                         >
                           Sync now
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            void restoreFromCloud().then(() =>
-                              setSettingsMsg('Restored latest plans from cloud backup.')
-                            )
-                          }
-                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20"
+                          disabled={restoreBusy}
+                          onClick={() => {
+                            setRestoreBusy(true);
+                            void restoreFromCloud()
+                              .then((res) => {
+                                if (res.status === 'committed_account_changed') return;
+                                if (res.status === 'restored') {
+                                  setPendingRestoreConfirm(null);
+                                  setSettingsMsg('Restored latest plans from cloud backup.');
+                                } else if (res.status === 'needs_confirmation') {
+                                  setPendingRestoreConfirm({
+                                    reason: res.reason,
+                                    message: res.message,
+                                    confirmationToken: res.confirmationToken,
+                                  });
+                                  setSettingsMsg(null);
+                                } else {
+                                  setPendingRestoreConfirm(null);
+                                  setSettingsMsg(res.message);
+                                }
+                              })
+                              .finally(() => setRestoreBusy(false));
+                          }}
+                          className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#f0efe9] hover:border-white/20 disabled:opacity-50"
                         >
                           Restore from Cloud
                         </button>
@@ -1152,7 +1921,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     </>
                   )}
 
-                  {tierStatus === 'pro_canceled' && (
+                  {!candidateEntitlement && tierStatus === 'pro_canceled' && (
                     <button
                       type="button"
                       onClick={() => navigate('/pro')}
@@ -1162,7 +1931,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     </button>
                   )}
 
-                  {tierStatus === 'pro_unpaid' && (
+                  {!candidateEntitlement && (tierStatus === 'free' || tierStatus === 'pro_unpaid') && (
                     <button
                       type="button"
                       onClick={() => navigate('/pro')}
@@ -1174,8 +1943,12 @@ export const PlanOverviewAndSettingsScreen: React.FC<
 
                   <button
                     type="button"
+                    disabled={Boolean(candidateEntitlement && (!candidateEntitlement.config.onOpenPortal ||
+                      candidateEntitlement.config.isOffline?.() || !navigator.onLine))}
                     onClick={() =>
-                      void openCustomerPortal().catch((err) =>
+                      void (candidateEntitlement
+                        ? candidateEntitlement.config.onOpenPortal?.()
+                        : openCustomerPortal())?.catch((err) =>
                         setSettingsMsg(err instanceof Error ? err.message : 'Unable to open billing portal.')
                       )
                     }
@@ -1188,9 +1961,25 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                     <button
                       type="button"
                       onClick={() => {
-                        void handleSignOut().then((res) => {
-                          if (!res.signedOut) setShowSignOutGuard(true);
-                        });
+                        setSignOutError(null);
+                        void handleSignOut()
+                          .then((res) => {
+                            if (res.signedOut) return;
+                            if (res.error) {
+                              setSignOutError(res.error);
+                            } else if ((res.pendingCount ?? 0) > 0) {
+                              setShowSignOutGuard(true);
+                            } else {
+                              setSignOutError('Unable to sign out right now. Please try again.');
+                            }
+                          })
+                          .catch((err) => {
+                            setSignOutError(
+                              err instanceof Error
+                                ? err.message
+                                : 'Unable to sign out right now. Please try again.'
+                            );
+                          });
                       }}
                       className="raised-control h-10 rounded-[10px] px-3 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9]"
                     >
@@ -1204,6 +1993,14 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                       Delete Account
                     </button>
                   </div>
+                  {signOutError && (
+                    <p
+                      role="alert"
+                      className="rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-2.5 text-xs text-[#fb7185]"
+                    >
+                      {signOutError}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <button
@@ -1211,20 +2008,24 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   onClick={() => navigate('/auth')}
                   className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24]"
                 >
-                  Sign In / Create Pro Account
+                  Sign In / Create Account
                 </button>
               )}
 
               <button
                 type="button"
-                onClick={() => {
+                onClick={async () => {
                   const text = formatSupportDiagnostics({
                     tierStatus,
                     syncBadgeState,
                     lastRequestId,
                   });
-                  void navigator.clipboard?.writeText(text);
-                  setSettingsMsg('Copied non-PII support diagnostics to clipboard.');
+                  try {
+                    await navigator.clipboard.writeText(text);
+                    setSettingsMsg('Copied non-PII support diagnostics to clipboard.');
+                  } catch {
+                    setSettingsMsg('Could not copy diagnostics. Check clipboard permissions and try again.');
+                  }
                 }}
                 className="h-9 w-full rounded-lg border border-white/[0.06] bg-[#121110] px-4 text-xs text-[#78756e] hover:text-[#a8a59e]"
               >
@@ -1240,11 +2041,43 @@ export const PlanOverviewAndSettingsScreen: React.FC<
           userId={userId}
           onClose={() => setShowSignOutGuard(false)}
           onSyncAndSignOut={async () => {
-            await handleSignOut({ syncFirst: true, force: true });
+            setSignOutError(null);
+            try {
+              const res = await handleSignOut({ syncFirst: true, force: true });
+              if (res.signedOut) {
+                setShowSignOutGuard(false);
+                return;
+              }
+              setSignOutError(
+                res.error ?? 'Unable to sign out right now. Your local data was kept.'
+              );
+            } catch (err) {
+              setSignOutError(
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to sign out right now. Your local data was kept.'
+              );
+            }
             setShowSignOutGuard(false);
           }}
           onForceSignOut={async () => {
-            await handleSignOut({ force: true });
+            setSignOutError(null);
+            try {
+              const res = await handleSignOut({ force: true });
+              if (res.signedOut) {
+                setShowSignOutGuard(false);
+                return;
+              }
+              setSignOutError(
+                res.error ?? 'Unable to sign out right now. Your local data was kept.'
+              );
+            } catch (err) {
+              setSignOutError(
+                err instanceof Error
+                  ? err.message
+                  : 'Unable to sign out right now. Your local data was kept.'
+              );
+            }
             setShowSignOutGuard(false);
           }}
         />
@@ -1255,6 +2088,20 @@ export const PlanOverviewAndSettingsScreen: React.FC<
           role="dialog"
           aria-modal="true"
           aria-label="Workout schedule calendar"
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              setCalOpen(false);
+              return;
+            }
+            if (event.key !== 'Tab') return;
+            const controls = event.currentTarget.querySelectorAll<HTMLButtonElement>('button:enabled');
+            const first = controls[0];
+            const last = controls[controls.length - 1];
+            if (event.target === (event.shiftKey ? first : last)) {
+              event.preventDefault();
+              (event.shiftKey ? last : first).focus();
+            }
+          }}
           onClick={(e) => {
             if (e.target === e.currentTarget) setCalOpen(false);
           }}
@@ -1290,6 +2137,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               </button>
               <button
                 type="button"
+                ref={calendarClose}
                 aria-label="Close calendar"
                 onClick={() => setCalOpen(false)}
                 className="raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg text-xs text-[#a8a59e] hover:text-[#f0efe9]"
@@ -1473,7 +2321,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                       ? Math.min(
                           100,
                           Math.round(
-                            (restTimer.remainingSeconds / restTimer.totalSeconds) * 100
+                            (displayRemainingSeconds / restTimer.totalSeconds) * 100
                           )
                         )
                       : 0
@@ -1482,8 +2330,8 @@ export const PlanOverviewAndSettingsScreen: React.FC<
               />
             </div>
 
-            <div className="flex items-center justify-between gap-2">
-              <div className="min-w-0">
+            <div className="flex items-center justify-between gap-2 max-[380px]:flex-col">
+              <div className="min-w-0 max-[380px]:flex max-[380px]:w-full max-[380px]:items-center max-[380px]:gap-2">
                 <p
                   className={`font-mono-tabular text-lg font-semibold leading-none ${
                     restTimer.completed
@@ -1493,7 +2341,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                         : 'text-[#f0efe9]'
                   }`}
                 >
-                  {formatTimerSeconds(restTimer.remainingSeconds)}
+                  {formatTimerSeconds(displayRemainingSeconds)}
                 </p>
                 <p className="mt-1 truncate text-xs text-[#a8a59e]">
                   {restTimer.completed
@@ -1504,7 +2352,7 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                 </p>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1 max-[380px]:w-full max-[380px]:justify-between">
                 <button
                   type="button"
                   aria-label={timerMuted ? 'Unmute timer sound' : 'Mute timer sound'}
@@ -1512,7 +2360,21 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   title={timerMuted ? 'Sound off' : 'Sound on'}
                   onClick={() => {
                     if (timerMuted) unlockTimerAudio();
-                    setTimerMuted((m) => !m);
+                    const nextMuted = !timerMutedRef.current;
+                    timerMutedRef.current = nextMuted;
+                    setTimerMuted(nextMuted);
+                    if (restoringTimerRef.current) {
+                      restoringTimerRef.current.muted = nextMuted;
+                      return;
+                    }
+                    if (activePlan && activeScope) {
+                      persistTimerRecord(
+                        activeScope,
+                        activePlan.id,
+                        restTimerRef.current,
+                        nextMuted
+                      );
+                    }
                   }}
                   className={`raised-control inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors duration-150 ${
                     timerMuted ? 'text-[#78756e]' : 'text-[#fbbf24]'
@@ -1544,22 +2406,36 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   type="button"
                   onClick={() => {
                     unlockTimerAudio();
-                    setRestTimer((prev) => {
-                      if (!prev.running) {
+                    const now = Date.now();
+                    applyTimerState((prev) => {
+                      const currentRemMs = getRemainingMs(prev, now);
+                      if (!prev.running && !prev.paused) {
                         const nextTotal = Math.max(15, prev.totalSeconds - 15);
                         return {
                           ...prev,
                           totalSeconds: nextTotal,
-                          remainingSeconds: nextTotal,
+                          remainingMs: nextTotal * 1000,
+                          endsAt: null,
                           completed: false,
                         };
                       }
-                      const nextRem = Math.max(0, prev.remainingSeconds - 15);
+                      const nextRemMs = Math.max(0, currentRemMs - 15_000);
+                      if (nextRemMs === 0) {
+                        return {
+                          ...prev,
+                          remainingMs: 0,
+                          endsAt: null,
+                          running: false,
+                          paused: false,
+                          completed: true,
+                          completionId: prev.completionId + 1,
+                        };
+                      }
                       return {
                         ...prev,
-                        remainingSeconds: nextRem,
-                        running: nextRem > 0,
-                        completed: nextRem === 0,
+                        remainingMs: nextRemMs,
+                        endsAt: prev.running ? now + nextRemMs : null,
+                        completed: false,
                       };
                     });
                   }}
@@ -1571,21 +2447,24 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   type="button"
                   onClick={() => {
                     unlockTimerAudio();
-                    setRestTimer((prev) => {
-                      if (!prev.running) {
+                    const now = Date.now();
+                    applyTimerState((prev) => {
+                      const currentRemMs = getRemainingMs(prev, now);
+                      if (!prev.running && !prev.paused) {
                         const nextTotal = prev.totalSeconds + 15;
                         return {
                           ...prev,
                           totalSeconds: nextTotal,
-                          remainingSeconds: nextTotal,
+                          remainingMs: nextTotal * 1000,
+                          endsAt: null,
                           completed: false,
                         };
                       }
-                      const nextRem = prev.remainingSeconds + 15;
+                      const nextRemMs = currentRemMs + 15_000;
                       return {
                         ...prev,
-                        totalSeconds: Math.max(prev.totalSeconds, nextRem),
-                        remainingSeconds: nextRem,
+                        remainingMs: nextRemMs,
+                        endsAt: prev.running ? now + nextRemMs : null,
                         completed: false,
                       };
                     });
@@ -1598,37 +2477,58 @@ export const PlanOverviewAndSettingsScreen: React.FC<
                   type="button"
                   onClick={() => {
                     unlockTimerAudio();
-                    setRestTimer((prev) => {
+                    const now = Date.now();
+                    applyTimerState((prev) => {
                       if (prev.running) {
-                        return { ...prev, running: false };
-                      }
-                      if (prev.completed || prev.remainingSeconds === 0) {
+                        const remainingMs = getRemainingMs(prev, now);
                         return {
                           ...prev,
-                          remainingSeconds: prev.totalSeconds,
+                          remainingMs,
+                          endsAt: null,
+                          running: false,
+                          paused: remainingMs > 0,
+                          completed: remainingMs === 0,
+                          completionId:
+                            remainingMs === 0 ? prev.completionId + 1 : prev.completionId,
+                        };
+                      }
+                      if (prev.completed || prev.remainingMs <= 0) {
+                        const durationMs = prev.totalSeconds * 1000;
+                        return {
+                          ...prev,
+                          remainingMs: durationMs,
+                          endsAt: now + durationMs,
                           running: true,
+                          paused: false,
                           completed: false,
                         };
                       }
-                      return { ...prev, running: true, completed: false };
+                      return {
+                        ...prev,
+                        endsAt: now + prev.remainingMs,
+                        running: true,
+                        paused: false,
+                        completed: false,
+                      };
                     });
                   }}
                   className="h-8 rounded-lg bg-[#f59e0b] px-3 text-xs font-semibold text-[#10100f] hover:bg-[#fbbf24]"
                 >
                   {restTimer.running
                     ? 'Pause'
-                    : restTimer.remainingSeconds > 0 &&
-                        restTimer.remainingSeconds < restTimer.totalSeconds
+                    : restTimer.paused
                       ? 'Resume'
                       : 'Start'}
                 </button>
                 <button
                   type="button"
                   onClick={() =>
-                    setRestTimer((prev) => ({
+                    applyTimerState((prev) => ({
                       ...prev,
-                      remainingSeconds: prev.totalSeconds,
+                      remainingMs: prev.totalSeconds * 1000,
+                      endsAt: null,
                       running: false,
+                      paused: false,
                       completed: false,
                     }))
                   }

@@ -17,7 +17,7 @@ import {
 } from '@block12/plan-schema';
 import { useAppStore } from '../state/appStore.tsx';
 
-export interface IntakeWizardScreenProps {
+interface IntakeWizardScreenProps {
   onUpgradeProClick?: () => void;
 }
 
@@ -71,6 +71,39 @@ const SESSION_LENGTH_OPTIONS: Array<{ value: 30 | 60 | 90; label: string }> = [
   { value: 90, label: '60+ min' },
 ];
 
+function measurementFields(intake: Intake) {
+  const { feet, inches } = cmToFeetInches(intake.heightCm);
+  // At the metric minimum, rounding down would display an invalid 3 ft 3 in or 66 lb.
+  return {
+    feet: String(feet),
+    inches: String(feet === 3 && intake.heightCm >= 100 ? Math.max(4, inches) : inches),
+    lbs: String(intake.weightKg >= 30 ? Math.max(66.1, kgToLbs(intake.weightKg)) : kgToLbs(intake.weightKg)),
+    cm: String(intake.heightCm), kg: String(intake.weightKg),
+  };
+}
+
+type Measurements = ReturnType<typeof measurementFields>;
+
+function measurementError(fields: Measurements, units: DisplayUnits) {
+  if (units === 'imperial') {
+    const feet = Number(fields.feet);
+    const inches = Number(fields.inches);
+    if (!fields.inches || !Number.isInteger(inches) || inches < 0 || inches > 11) {
+      return 'Enter whole inches from 0 to 11.';
+    }
+    if (!Number.isInteger(feet) || feet < 3 || feet > 8) return 'Enter whole feet from 3 to 8.';
+    const lbs = Number(fields.lbs);
+    if (!(lbs >= 66.1 && lbs <= 661)) return 'Enter a weight from 66.1 to 661 lb.';
+  } else if (!(Number(fields.kg) >= 30 && Number(fields.kg) <= 300)) {
+    return 'Enter a weight from 30 to 300 kg.';
+  }
+  const height = units === 'metric' ? Number(fields.cm) : feetInchesToCm(Number(fields.feet), Number(fields.inches));
+  if (!(height >= 100 && height <= 250)) return units === 'metric'
+    ? 'Enter a height from 100 to 250 cm.'
+    : 'Enter a height from 3 ft 4 in to 8 ft 2 in.';
+  return null;
+}
+
 export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
   const { profile, activePlan, saveDraftStep, completeIntake, navigate } = useAppStore();
   const [step, setStep] = useState(1);
@@ -81,12 +114,7 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
     ...(profile?.intakeDraft ?? profile?.intake ?? {}),
   }));
 
-  const [imperialHeight, setImperialHeight] = useState(() =>
-    cmToFeetInches(draft.heightCm)
-  );
-  const [imperialWeight, setImperialWeight] = useState(() =>
-    kgToLbs(draft.weightKg)
-  );
+  const [fields, setFields] = useState(() => measurementFields(draft));
 
   const updateDraft = (patch: Partial<Intake>) => {
     const next = { ...draft, ...patch };
@@ -95,11 +123,29 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
     void saveDraftStep(next);
   };
 
-  const toggleUnits = (units: DisplayUnits) => {
-    if (units === 'imperial') {
-      setImperialHeight(cmToFeetInches(draft.heightCm));
-      setImperialWeight(kgToLbs(draft.weightKg));
+  const editMeasurement = (name: keyof Measurements, value: string) => {
+    const next = { ...fields, [name]: value };
+    setFields(next);
+    setError(null);
+    if (measurementError(next, draft.displayUnits)) return;
+    if (draft.displayUnits === 'metric') {
+      updateDraft({ heightCm: Number(next.cm), weightKg: Number(next.kg) });
+      return;
     }
+    // Keep full precision when the user hasn't changed a rounded display value.
+    const saved = measurementFields(draft);
+    updateDraft({
+      heightCm: next.feet === saved.feet && next.inches === saved.inches
+        ? draft.heightCm : feetInchesToCm(Number(next.feet), Number(next.inches)),
+      weightKg: next.lbs === saved.lbs ? draft.weightKg : lbsToKg(Number(next.lbs)),
+    });
+  };
+
+  const toggleUnits = (units: DisplayUnits) => {
+    if (units === draft.displayUnits) return;
+    const issue = measurementError(fields, draft.displayUnits);
+    if (issue) return setError(issue);
+    setFields(measurementFields(draft));
     updateDraft({ displayUnits: units });
   };
 
@@ -117,6 +163,10 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
   };
 
   const handleNext = async () => {
+    if (step === 2) {
+      const issue = measurementError(fields, draft.displayUnits);
+      if (issue) return setError(issue);
+    }
     if (step === 8 && draft.equipment.length === 0) {
       setError('Select at least one equipment option.');
       return;
@@ -245,14 +295,8 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                       type="number"
                       min={3}
                       max={8}
-                      value={imperialHeight.feet}
-                      onChange={(e) => {
-                        const feet = Number(e.target.value) || 0;
-                        setImperialHeight({ ...imperialHeight, feet });
-                        updateDraft({
-                          heightCm: feetInchesToCm(feet, imperialHeight.inches),
-                        });
-                      }}
+                      value={fields.feet}
+                      onChange={(e) => editMeasurement('feet', e.target.value)}
                       className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                     />
                   </label>
@@ -263,14 +307,8 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                       type="number"
                       min={0}
                       max={11}
-                      value={imperialHeight.inches}
-                      onChange={(e) => {
-                        const inches = Number(e.target.value) || 0;
-                        setImperialHeight({ ...imperialHeight, inches });
-                        updateDraft({
-                          heightCm: feetInchesToCm(imperialHeight.feet, inches),
-                        });
-                      }}
+                      value={fields.inches}
+                      onChange={(e) => editMeasurement('inches', e.target.value)}
                       className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                     />
                   </label>
@@ -280,14 +318,11 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                   <input
                     aria-label="Weight lbs"
                     type="number"
-                    min={66}
-                    max={660}
-                    value={imperialWeight}
-                    onChange={(e) => {
-                      const lbs = Number(e.target.value) || 0;
-                      setImperialWeight(lbs);
-                      updateDraft({ weightKg: lbsToKg(lbs) });
-                    }}
+                    min={66.1}
+                    max={661}
+                    step="any"
+                    value={fields.lbs}
+                    onChange={(e) => editMeasurement('lbs', e.target.value)}
                     className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                   />
                 </label>
@@ -301,10 +336,8 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                     type="number"
                     min={100}
                     max={250}
-                    value={draft.heightCm}
-                    onChange={(e) =>
-                      updateDraft({ heightCm: Number(e.target.value) || 100 })
-                    }
+                    value={fields.cm}
+                    onChange={(e) => editMeasurement('cm', e.target.value)}
                     className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                   />
                 </label>
@@ -316,10 +349,8 @@ export const IntakeWizardScreen: React.FC<IntakeWizardScreenProps> = () => {
                     min={30}
                     max={300}
                     step="0.5"
-                    value={draft.weightKg}
-                    onChange={(e) =>
-                      updateDraft({ weightKg: Number(e.target.value) || 30 })
-                    }
+                    value={fields.kg}
+                    onChange={(e) => editMeasurement('kg', e.target.value)}
                     className="font-mono-tabular h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-[#f0efe9] focus:border-[#f59e0b] focus:outline-none"
                   />
                 </label>

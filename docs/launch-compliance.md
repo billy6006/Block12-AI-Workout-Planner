@@ -1,17 +1,27 @@
 # Block12 Stage 2 Production & Compliance Launch Checklist
 
-Follow these steps before switching from Open Test Mode (`functions/api/generate-plan.ts`, removed in Stage 2) to full Stage 2 Pro billing, auth, and cloud sync:
+**Release on hold.** Complete the isolated verification in [the database and Edge runbook](phase-2-db-edge-runbook.md), record the rollback results and obtain approval for the release candidate. Run the [browser and PWA checklist](phase-2-browser-checklist.md) against a configured staging build before live checkout.
 
-## 1. Supabase Pro (\$25/month) & Database Migrations
-1. Create a production Supabase project and upgrade it to **Supabase Pro** before public launch (prevents 7-day Free-tier inactivity pauses and enables daily backups + `pg_cron`).
-2. Push migrations in order via Supabase CLI or SQL Editor:
-   - `supabase/migrations/0001_core_tables_and_rls.sql`
-   - `supabase/migrations/0002_rpcs_and_ttl_cron.sql`
+## 1. Database release order
+
+1. Confirm the production project, service plan, backup and restore procedure, and migration review. Rehearse deployment and rollback on staging.
+2. Apply the approved baseline migrations in order and verify the recorded migration versions.
+
+   - `0001_core_tables_and_rls.sql`
+   - `0002_rpcs_and_ttl_cron.sql`
+   - `0003_issue6_bind_idempotency_and_transactional_commit.sql`
+   - `0004_hc04_atomic_sync_plan_activation.sql`
+   - `0005_active_plan_ownership_fk.sql`
+
+   Keep `0006_checkout_attempts.sql`, `0007_subscription_ownership.sql` and `0008_subscription_ordering.sql` in `supabase/drafts/` until separately approved. Confirm the 0006 Procedure E release timing evidence. After approval promote the reviewed forward scripts only, in that order. Coordinate the ordered Edge cutover with 0008 because the legacy subscription writer cannot update existing rows under the new contract. Stop on any partial cutover.
+
 3. Confirm in **Database → Extensions** that `pg_cron` is enabled so `block12_ttl_cleanup` (`0 3 * * *`) purges expired idempotency/audit/webhook rows.
 4. Confirm `private` is **not** listed under **Settings → API → Exposed schemas** (only `public` and `graphql_public`).
 
-## 2. Free Comped Tester Allowlist (`private.comped_emails`)
-To grant someone free Pro access (still enforcing the **3 AI plans per UTC calendar month** cap):
+## 2. Complimentary tester access
+
+Obtain approval for the complimentary list and quota policy before making changes. Existing accounts retain their records. Never start a trial or charge an existing account automatically.
+
 1. Open **Supabase Dashboard → Table Editor**, switch schema dropdown to **`private`**, and open **`comped_emails`**.
 2. Insert a row with lowercase trimmed `email` (e.g., `coach@example.com`) and an optional `note`.
 3. Note: The user must sign up and complete the **6-digit email verification OTP** before comped Pro activates.
@@ -31,12 +41,13 @@ To grant someone free Pro access (still enforcing the **3 AI plans per UTC calen
 3. Copy the **Turnstile Site Key** into Cloudflare Pages as `VITE_TURNSTILE_SITE_KEY`.
 
 ## 5. Stripe Billing (Test Mode -> Live Mode)
-1. In **Stripe Dashboard → Product Catalog**, create **Block12 Pro** with one **recurring monthly Price** and copy its `price_...` ID into `STRIPE_PRO_MONTHLY_PRICE_ID`.
+1. In Stripe test mode, create the approved recurring price matching [launch-policy.md](launch-policy.md): **$9.99 / month USD** (`999` minor units, `month`, `tax_behavior: 'exclusive'`), offer ID `block12_pro_14d_monthly_v1`, terms version `2027-01-01-v1`. Enable **Stripe Tax** (Automatic Tax) and configure your origin address / tax registrations before enabling `BLOCK12_STRIPE_AUTOMATIC_TAX=true`. Check the displayed amount at checkout. Use the corresponding live price only after approval.
 2. Enable **Stripe Customer Portal** (allow users to view invoices and cancel subscription).
 3. Create a **Stripe Webhook endpoint** pointing to:
    `https://<your-supabase-ref>.supabase.co/functions/v1/stripe-webhook`
    Listen for events:
    - `checkout.session.completed`
+   - `checkout.session.expired`
    - `customer.subscription.created`
    - `customer.subscription.updated`
    - `customer.subscription.deleted`
@@ -55,7 +66,24 @@ Set these secrets in Supabase (`supabase secrets set ...`) — never commit any 
 - `BILLING_HASH_HMAC_SECRET` (random 32+ byte hex secret)
 - `ALLOWED_WEB_ORIGINS=https://block12-ai-workout-planner.pages.dev`
 
-Deploy all four Edge Functions (`--no-verify-jwt` because each handler checks `getUser(token)` internally):
+### Ordered checkout settings
+
+Owner-approved production values are recorded in [launch-policy.md](launch-policy.md):
+
+| Server setting | Approved production value / verification |
+|---|---|
+| `BLOCK12_CHECKOUT_OFFER_ID`, `BLOCK12_CHECKOUT_TERMS_VERSION` | `block12_pro_14d_monthly_v1`, `2027-01-01-v1` (match consent screen) |
+| `BLOCK12_CHECKOUT_CURRENCY`, `BLOCK12_CHECKOUT_RECURRING_AMOUNT_MINOR`, `BLOCK12_CHECKOUT_BILLING_INTERVAL` | `usd`, `999`, `month` (match `STRIPE_PRO_MONTHLY_PRICE_ID`, tax-exclusive) |
+| `BLOCK12_TRIAL_AI_ALLOWANCE`, `BLOCK12_PAID_AI_ALLOWANCE` | `1` (14-day trial), `3` (paid / comped cycle) |
+| `BLOCK12_OFFLINE_VALIDITY_MS` | `2592000000` (30 days for offline workout viewing/logging after verified payment; 0 on payment failure) |
+| `BLOCK12_RENEWAL_GRACE_SECONDS` | `0` (immediate pause on payment failure; 0 offline usage, 0 AI usage) |
+| `BLOCK12_STRIPE_AUTOMATIC_TAX` | `true` (enables Stripe Automatic Tax + `customer_update: { address: 'auto' }` on Checkout) |
+| `BLOCK12_ALLOW_IMMEDIATE_PAID_NO_TRIAL` | `true` (blocks second trial on deleted/recreated accounts; offers immediate paid signup with separate consent) |
+
+Any populated ordered-subscription `BLOCK12_*` setting selects ordered mode. Keep the server configuration consistent across handlers and verify `action=access` before serving the subscription build. A missing offer or required allowance must leave checkout unavailable in the app. An unconfigured server still has legacy behavior.
+
+Run the deployment commands only for an explicitly approved environment and release window.
+
 ```bash
 supabase functions deploy generate-plan --no-verify-jwt
 supabase functions deploy stripe-billing --no-verify-jwt
@@ -71,9 +99,15 @@ In **Cloudflare Pages → Settings → Environment variables** (Production):
 - `VITE_TURNSTILE_SITE_KEY` = `<your-turnstile-site-key>`
 - Remove the old test `GEMINI_API_KEY` from Cloudflare Pages once `functions/api/generate-plan.ts` is retired.
 
-## 8. Pre-Launch Smoke Test
-Verify in order on staging/production:
-1. Sign up with Turnstile -> receive 6-digit OTP email -> verify OTP (`"Wrong email? Edit & resend"` works).
-2. Complete Stripe test Checkout -> land on `/pro/success?session_id=...` -> Pro status turns `active`.
-3. Tap **Generate Plan with AI (1-Tap)** -> confirm 1 of 3 monthly credits consumed -> verify **Plan Preview** -> **Activate Plan** -> confirm **Backed up** badge.
+### Subscription build selection
+
+- Use `npm run build:subscription` and publish `dist-subscription/` for the approved web build. Use `npm run build:phone:subscription` and `phone-subscription/` for configured mobile QA.
+- The default build retains the legacy flow. The separate `build:beta` output strips configuration. Neither is the trial-only release.
+- Verify configured origins, authentication, email delivery, Turnstile, CSP, hosted gateway, TLS and installed PWA updates on staging. Obtain sign-off on launch documents, dependencies, support, monitoring and rollback before production.
+
+## 8. Pre-launch smoke tests
+
+1. Register by email and password. Verify the confirmation code, resend, sign-out and recovery.
+2. Verify that declining consent makes no purchase. An eligible account must supply a card and explicitly accept the 14-day trial and recurring amount. Check successful browser return, closing the browser before return, duplicate events, session expiry, cancellation before conversion and paid reactivation with new immediate-charge consent.
+3. Verify the 4-week plan generator, quota usage, preview, activation, backup, payment failure, refunds, expiry and retention of local history.
 4. Test `/delete-account` with fresh password/OTP (`< 5 min` `amr`) -> confirm Stripe subscription auto-cancels and user rows cascade.

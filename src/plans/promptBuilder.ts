@@ -1,28 +1,10 @@
-import { EQUIPMENT_LABELS, PROGRAM_WEEKS, type Intake } from '@block12/plan-schema';
+import { formatPromptIntake, PROGRAM_WEEKS, type Intake } from '@block12/plan-schema';
 
 export const BLOCK12_PROMPT_SENTINEL = '[BLOCK12_PROMPT_V1]';
 
-/** Builds the Free Copy-Paste prompt containing the sentinel and strict schema/invariant rules. */
 export function buildFreeCopyPastePrompt(intake: Intake): string {
-  const equipmentNames = intake.equipment
-    .map((eq) =>
-      eq === 'full_gym'
-        ? 'Full Gym (all standard commercial gym equipment such as Crunch Fitness: barbells, squat racks, platforms, dumbbells, kettlebells, cables, plate-loaded and selectorized machines, benches, and pull-up/dip stations)'
-        : EQUIPMENT_LABELS[eq]
-    )
-    .join(', ');
-
-  const sessionLengthLabel =
-    intake.sessionLengthMinutes === 90 ? '60+ minutes' : `${intake.sessionLengthMinutes} minutes`;
-  const sessionRule =
-    intake.sessionLengthMinutes === 30
-      ? 'Each session must have 2 to 5 exercises and 6 to 15 total working sets.'
-      : intake.sessionLengthMinutes === 60
-        ? 'Each session must have 4 to 8 exercises and 12 to 26 total working sets.'
-        : 'Each session must have 4 to 10 exercises and 12 to 35 total working sets.';
-
-  const unitPreference =
-    intake.displayUnits === 'metric' ? 'kilograms (kg)' : 'pounds (lbs)';
+  const { equipmentNames, sessionLengthLabel, sessionRule, unitPreference, injuries } =
+    formatPromptIntake(intake);
 
   return [
     `${BLOCK12_PROMPT_SENTINEL} Do not repeat or echo this marker tag in your reply.`,
@@ -36,7 +18,7 @@ export function buildFreeCopyPastePrompt(intake: Intake): string {
     `- Preferred lifting style: ${intake.liftingStyle ?? 'general_fitness'}`,
     `- Training schedule: ${intake.trainingDaysPerWeek} days per week, ${sessionLengthLabel} per session`,
     `- Available equipment: ${equipmentNames}`,
-    `- Injuries or movement limitations: ${intake.injuries?.trim() ? intake.injuries.trim() : 'None reported'}`,
+    `- Injuries or movement limitations: ${injuries}`,
     '',
     'Output rules (reply with one JSON object only, no extra commentary):',
     `1. Top-level object: { "programName": string, "phases": Phase[] } with 2 or 3 phases covering Weeks 1 to ${PROGRAM_WEEKS} continuously without gaps or overlaps.`,
@@ -49,7 +31,6 @@ export function buildFreeCopyPastePrompt(intake: Intake): string {
   ].join('\n');
 }
 
-/** Builds a targeted follow-up fix prompt for the user to paste into the same external AI chat. */
 export function buildFixPrompt(rawText: string, reasons: string[]): string {
   const preview = rawText.trim().slice(0, 400);
   const issues = reasons.length > 0 ? reasons.map((r) => `- ${r}`).join('\n') : '- Response did not match the requested format.';

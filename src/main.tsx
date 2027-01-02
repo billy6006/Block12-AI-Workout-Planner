@@ -11,7 +11,7 @@ if (typeof window !== 'undefined' && 'serviceWorker' in navigator) {
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    <AppStoreProvider>
+    <AppStoreProvider subscriptionMode={['subscription', 'phone-subscription'].includes(import.meta.env.MODE)}>
       <App />
     </AppStoreProvider>
   </React.StrictMode>

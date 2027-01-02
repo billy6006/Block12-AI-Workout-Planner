@@ -2,12 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import {
   countPendingOutboxItems,
   deleteAccountPermanently,
+  getTurnstileSiteKey,
   loadTurnstileScript,
   resendSignupConfirmation,
   sendPasswordResetEmail,
   signInWithTurnstile,
   signUpWithTurnstile,
   updateAccountPassword,
+  verifyAccountCode,
 } from '../services/authService.ts';
 import { openCustomerPortal } from '../services/stripeClient.ts';
 import { getSupabaseClient } from '../services/supabaseClient.ts';
@@ -17,29 +19,31 @@ type AuthView =
   | 'sign_in'
   | 'sign_up'
   | 'check_email'
+  | 'check_recovery'
   | 'forgot_password'
   | 'set_new_password';
 
-export interface AuthScreenProps {
+interface AuthScreenProps {
   mode?: 'auth' | 'delete-account';
   embedded?: boolean;
 }
-
-const SITE_KEY = import.meta.env.VITE_TURNSTILE_SITE_KEY?.trim() || '';
 
 export const AuthScreen: React.FC<AuthScreenProps> = ({
   mode = 'auth',
   embedded = false,
 }) => {
+  const siteKey = getTurnstileSiteKey();
   const {
     userId,
     userEmail,
     tierStatus,
     mergeState,
     resolveMerge,
+    cancelMerge,
     refreshProStatus,
     onSignedOutReset,
     navigate,
+    candidateEntitlement,
   } = useAppStore();
 
   const [view, setView] = useState<AuthView>(() => {
@@ -52,27 +56,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   const [email, setEmail] = useState(userEmail ?? '');
   const [password, setPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
-  const [captchaToken, setCaptchaToken] = useState(SITE_KEY ? '' : 'dev-turnstile-token');
+  const [code, setCode] = useState('');
+  const [captchaToken, setCaptchaToken] = useState('');
+  const [captchaError, setCaptchaError] = useState<string | null>(null);
+  const [captchaRetryNonce, setCaptchaRetryNonce] = useState(0);
   const [loading, setLoading] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [confirmDeleteAck, setConfirmDeleteAck] = useState(false);
-  const [reauthDone, setReauthDone] = useState(false);
+  const [reauthUserId, setReauthUserId] = useState<string | null>(null);
 
   const turnstileRef = useRef<HTMLDivElement | null>(null);
   const widgetIdRef = useRef<string | undefined>(undefined);
+  const userIdRef = useRef<string | null>(userId);
+  userIdRef.current = userId;
+  const reauthEpochRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
+
+  const isReauthedForCurrentUser = Boolean(userId && reauthUserId === userId);
+
+  useEffect(() => {
+    reauthEpochRef.current += 1;
+    setReauthUserId(null);
+    setConfirmDeleteAck(false);
+    if (mode === 'delete-account') {
+      setEmail(userEmail ?? '');
+      setPassword('');
+      setErrorMsg(null);
+      setInfoMsg(null);
+      setLoading(false);
+    }
+  }, [userId, userEmail, mode]);
 
   useEffect(() => {
     const client = getSupabaseClient();
     if (!client) return;
     const { data: sub } = client.auth.onAuthStateChange((event) => {
       if (event === 'PASSWORD_RECOVERY') {
+        setCode('');
+        setInfoMsg(null);
         setView('set_new_password');
       } else if (event === 'SIGNED_IN') {
         const params =
           typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
         if (params?.get('type') !== 'recovery') {
-          void refreshProStatus();
+          void refreshProStatus().catch(() => undefined);
         }
       }
     });
@@ -82,23 +117,55 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   }, [refreshProStatus]);
 
   useEffect(() => {
-    if (!SITE_KEY) return;
+    setCaptchaToken('');
+    setCaptchaError(null);
+    const needsWidget =
+      mode === 'delete-account' ? !isReauthedForCurrentUser : view !== 'set_new_password';
+    if (!needsWidget || !siteKey) return;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) {
+      setCaptchaError(
+        'You appear to be offline. Connect to the internet to load human verification.'
+      );
+      return;
+    }
+
     let mounted = true;
     const setup = async () => {
       try {
         const ready = await loadTurnstileScript();
-        if (!mounted || !ready || !turnstileRef.current || !window.turnstile) return;
+        if (!mounted) return;
+        if (!ready || !window.turnstile) {
+          setCaptchaError(
+            'Human verification failed to load. Check your connection and try again.'
+          );
+          return;
+        }
+        if (!turnstileRef.current) return;
         widgetIdRef.current = window.turnstile.render(turnstileRef.current, {
-          sitekey: SITE_KEY,
+          sitekey: siteKey,
           theme: 'dark',
-          callback: (token) => setCaptchaToken(token),
-          'expired-callback': () => setCaptchaToken(''),
-          'error-callback': () =>
-            setErrorMsg('Human verification failed to load. Please refresh or check your connection.'),
+          callback: (token) => {
+            if (!mounted) return;
+            setCaptchaToken(token);
+            setCaptchaError(null);
+          },
+          'expired-callback': () => {
+            if (!mounted) return;
+            setCaptchaToken('');
+            setCaptchaError('Human verification expired. Please complete the check again.');
+          },
+          'error-callback': () => {
+            if (!mounted) return;
+            setCaptchaToken('');
+            setCaptchaError('Human verification failed. Please retry the check.');
+          },
         });
       } catch (err) {
         if (mounted) {
-          setErrorMsg(err instanceof Error ? err.message : 'Unable to load Turnstile verification.');
+          setCaptchaToken('');
+          setCaptchaError(
+            err instanceof Error ? err.message : 'Unable to load human verification.'
+          );
         }
       }
     };
@@ -110,16 +177,61 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         widgetIdRef.current = undefined;
       }
     };
-  }, [view, mode, reauthDone]);
+  }, [siteKey, view, mode, isReauthedForCurrentUser, captchaRetryNonce]);
 
   const resetCaptcha = () => {
-    if (SITE_KEY && widgetIdRef.current && window.turnstile) {
+    setCaptchaToken('');
+    if (widgetIdRef.current && window.turnstile) {
       window.turnstile.reset(widgetIdRef.current);
-      setCaptchaToken('');
     }
   };
 
+  const turnstileBlock = !siteKey ? (
+    <p
+      role="alert"
+      className="rounded-[10px] border border-[#f59e0b]/35 bg-[#f59e0b]/[0.08] p-3 text-xs text-[#fbbf24]"
+    >
+      Human verification is not configured in this build, so account sign-in and registration are currently unavailable.
+    </p>
+  ) : (
+    <div className="space-y-2">
+      <div className="flex justify-center">
+        <div ref={turnstileRef} />
+      </div>
+      {captchaError && (
+        <div
+          role="alert"
+          className="space-y-2 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-xs text-[#fb7185]"
+        >
+          <p>{captchaError}</p>
+          <button
+            type="button"
+            onClick={() => setCaptchaRetryNonce((n) => n + 1)}
+            className="font-semibold text-[#fbbf24] underline"
+          >
+            Retry Verification
+          </button>
+        </div>
+      )}
+    </div>
+  );
+
   if (mergeState && userId) {
+    const isLocalConflict = mergeState.source === 'local_account';
+    const runMerge = (choice: 'keep_cloud' | 'keep_local') => {
+      setErrorMsg(null);
+      setLoading(true);
+      void resolveMerge(choice)
+        .catch((err) => {
+          setErrorMsg(
+            err instanceof Error
+              ? err.message
+              : 'Unable to merge plans right now. Both workspaces were kept.'
+          );
+        })
+        .finally(() => setLoading(false));
+    };
+
     return (
       <main className="mx-auto flex min-h-screen max-w-md flex-col justify-center space-y-5 px-5 py-8">
         <div className="space-y-2">
@@ -127,26 +239,52 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             Choose Your Workspace
           </span>
           <h1 className="text-2xl font-medium tracking-[-0.02em] text-[#f0efe9]">
-            Cloud &amp; device plans found
+            {isLocalConflict ? 'Account & device plans found' : 'Cloud & device plans found'}
           </h1>
           <p className="text-sm text-[#a8a59e]">
-            This account already has an active cloud plan, and this device also has local plans. Choose which active plan to use:
+            {isLocalConflict
+              ? 'This account already has saved local data on this device, and there are also guest plans. Choose which active plan to keep:'
+              : 'This account already has an active cloud plan, and this device also has local plans. Choose which active plan to use:'}
           </p>
         </div>
+
+        {errorMsg && (
+          <p
+            role="alert"
+            className="rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-xs text-[#fb7185]"
+          >
+            {errorMsg}
+          </p>
+        )}
 
         <div className="space-y-3">
           <button
             type="button"
             disabled={loading}
-            onClick={() => {
-              setLoading(true);
-              void resolveMerge('keep_cloud').finally(() => setLoading(false));
-            }}
+            onClick={() => runMerge('keep_cloud')}
             className="w-full rounded-[10px] bg-[#f59e0b] px-4 py-3 text-left text-sm font-semibold text-[#10100f] transition-colors duration-150 hover:bg-[#fbbf24] disabled:opacity-60"
           >
-            <p>Keep Cloud Plan (Week {mergeState.cloudWeekNumber})</p>
+            <p>
+              {isLocalConflict
+                ? 'Keep Existing Account Plan'
+                : `Keep Cloud Plan (Week ${mergeState.cloudWeekNumber})`}
+            </p>
             <p className="text-xs font-normal text-[#10100f]/80">
-              Your local plan will still be saved in Archived Plans.
+              Your guest plan will still be saved in Archived Plans.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => runMerge('keep_local')}
+            className="raised-control w-full rounded-[10px] px-4 py-3 text-left text-sm font-semibold text-[#f0efe9] hover:border-white/20 disabled:opacity-60"
+          >
+            <p>Keep Local Plan on This Device</p>
+            <p className="text-xs font-normal text-[#a8a59e]">
+              {isLocalConflict
+                ? 'Activates the guest plan and keeps your existing account plan archived.'
+                : "Activates this device's plan and archives your older cloud plan."}
             </p>
           </button>
 
@@ -154,15 +292,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             type="button"
             disabled={loading}
             onClick={() => {
-              setLoading(true);
-              void resolveMerge('keep_local').finally(() => setLoading(false));
+              setErrorMsg(null);
+              cancelMerge();
             }}
-            className="raised-control w-full rounded-[10px] px-4 py-3 text-left text-sm font-semibold text-[#f0efe9] hover:border-white/20 disabled:opacity-60"
+            className="raised-control h-10 w-full rounded-[10px] px-4 text-xs font-medium text-[#a8a59e] hover:text-[#f0efe9] disabled:opacity-60"
           >
-            <p>Keep Local Plan on This Device</p>
-            <p className="text-xs font-normal text-[#a8a59e]">
-              Activates this device&apos;s plan and archives your older cloud plan.
-            </p>
+            Cancel (Keep Separate)
           </button>
         </div>
       </main>
@@ -172,11 +307,29 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   if (mode === 'delete-account') {
     const handleReauth = async (e: React.FormEvent) => {
       e.preventDefault();
+      if (!userId) {
+        setErrorMsg('Please sign in first to delete your account.');
+        return;
+      }
+      const expectedUserId = userId;
+      const epoch = reauthEpochRef.current;
       setErrorMsg(null);
       setLoading(true);
       try {
-        await signInWithTurnstile(email, password, captchaToken);
-        setReauthDone(true);
+        const res = await signInWithTurnstile(email, password, captchaToken);
+        if (userIdRef.current !== expectedUserId || reauthEpochRef.current !== epoch) {
+          setErrorMsg('Signed-in account changed during verification. Please verify again.');
+          resetCaptcha();
+          return;
+        }
+        if (res.userId !== expectedUserId) {
+          setConfirmDeleteAck(false);
+          setErrorMsg('Verified credentials do not match the currently signed-in account.');
+          resetCaptcha();
+          return;
+        }
+        setReauthUserId(expectedUserId);
+        setConfirmDeleteAck(false);
         setInfoMsg('Password verified. You can now permanently delete your account.');
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : 'Password verification failed.');
@@ -187,21 +340,58 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     };
 
     const handlePermanentDelete = async () => {
-      if (!userId) {
-        setErrorMsg('Please sign in first to delete your account.');
+      if (!userId || reauthUserId !== userId || !confirmDeleteAck) {
+        setReauthUserId(null);
+        setConfirmDeleteAck(false);
+        setInfoMsg(null);
+        setErrorMsg('Please verify your password for the signed-in account before deleting.');
         return;
       }
+      const targetUserId = userId;
+      const epoch = reauthEpochRef.current;
       setErrorMsg(null);
       setLoading(true);
       try {
-        const res = await deleteAccountPermanently(userId);
-        if (!res.deleted) {
-          setErrorMsg(res.message);
+        const res = await deleteAccountPermanently(targetUserId);
+        if (res.deleted) {
+          if (
+            !isMountedRef.current ||
+            (userIdRef.current === targetUserId && reauthEpochRef.current === epoch)
+          ) {
+            await onSignedOutReset(targetUserId);
+          }
           return;
         }
-        await onSignedOutReset();
+        if (
+          !isMountedRef.current ||
+          userIdRef.current !== targetUserId ||
+          reauthEpochRef.current !== epoch
+        ) {
+          return;
+        }
+        if (res.errorCode === 'account_mismatch') {
+          setReauthUserId(null);
+          setConfirmDeleteAck(false);
+          setInfoMsg(null);
+        }
+        setErrorMsg(res.message);
+      } catch (err) {
+        if (
+          !isMountedRef.current ||
+          userIdRef.current !== targetUserId ||
+          reauthEpochRef.current !== epoch
+        ) {
+          return;
+        }
+        setErrorMsg(err instanceof Error ? err.message : 'Account deletion failed.');
       } finally {
-        setLoading(false);
+        if (
+          isMountedRef.current &&
+          userIdRef.current === targetUserId &&
+          reauthEpochRef.current === epoch
+        ) {
+          setLoading(false);
+        }
       }
     };
 
@@ -230,10 +420,17 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         {errorMsg && (
           <div role="alert" className="space-y-2 rounded-[10px] border border-[#fb7185]/30 bg-[#f43f5e]/[0.12] p-3 text-xs text-[#fb7185]">
             <p>{errorMsg}</p>
-            {errorMsg.toLowerCase().includes('stripe') && (
+            {errorMsg.toLowerCase().includes('stripe') &&
+              (!candidateEntitlement || Boolean(candidateEntitlement.config.onOpenPortal)) && (
               <button
                 type="button"
-                onClick={() => void openCustomerPortal()}
+                onClick={() =>
+                  void (candidateEntitlement
+                    ? candidateEntitlement.config.onOpenPortal?.()
+                    : openCustomerPortal())?.catch((err) =>
+                    setErrorMsg(err instanceof Error ? err.message : 'Unable to open billing portal.')
+                  )
+                }
                 className="font-semibold text-[#fbbf24] underline"
               >
                 Open Manage Subscription (Stripe Portal)
@@ -248,7 +445,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           </p>
         )}
 
-        {!reauthDone ? (
+        {!isReauthedForCurrentUser ? (
           <div className="surface-card space-y-4 rounded-[14px] p-4">
             <p className="text-xs font-medium text-[#fbbf24]">
               Step 1: Confirm your password before deleting your account.
@@ -272,14 +469,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onChange={(e) => setPassword(e.target.value)}
                 className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
               />
-              {SITE_KEY && (
-                <div className="flex justify-center">
-                  <div ref={turnstileRef} />
-                </div>
-              )}
+              {turnstileBlock}
               <button
                 type="submit"
-                disabled={loading || !captchaToken}
+                disabled={loading || !captchaToken || !userId}
                 className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24] disabled:opacity-60"
               >
                 {loading ? 'Verifying...' : 'Verify Password'}
@@ -335,9 +528,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     try {
       const res = await signUpWithTurnstile(email, password, captchaToken);
       if (res.needsConfirmation) {
+        setPassword('');
+        setCode('');
         setView('check_email');
-        setInfoMsg('Check your email and click the confirmation link to activate your account.');
-        resetCaptcha();
+        setInfoMsg(null);
       } else {
         await refreshProStatus();
       }
@@ -349,15 +543,45 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     }
   };
 
-  const handleResendConfirmation = async () => {
+  const handleVerifyCode = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (loading || !captchaToken || !/^\d{6}$/.test(code)) return;
+    const recovery = view === 'check_recovery';
     setErrorMsg(null);
+    setInfoMsg(null);
     setLoading(true);
     try {
-      await resendSignupConfirmation(email, captchaToken);
-      setInfoMsg('Sent a fresh confirmation link to your email.');
+      await verifyAccountCode(email, code, recovery ? 'recovery' : 'email', captchaToken);
+      if (!isMountedRef.current) return;
+      setCode('');
+      if (recovery) {
+        window.history.replaceState({}, '', '/auth?type=recovery');
+        setView('set_new_password');
+        navigate('/auth');
+      } else {
+        await refreshProStatus();
+      }
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Unable to verify the code.');
+      resetCaptcha();
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleResendConfirmation = async () => {
+    setErrorMsg(null);
+    setInfoMsg(null);
+    setLoading(true);
+    try {
+      if (view === 'check_recovery') await sendPasswordResetEmail(email, captchaToken);
+      else await resendSignupConfirmation(email, captchaToken);
+      setCode('');
+      setInfoMsg('We sent a new code. Check your latest email.');
       resetCaptcha();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to resend confirmation email.');
+      resetCaptcha();
     } finally {
       setLoading(false);
     }
@@ -369,8 +593,10 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     setLoading(true);
     try {
       await sendPasswordResetEmail(email, captchaToken);
-      setInfoMsg('Check your email for the password reset link.');
-      resetCaptcha();
+      setPassword('');
+      setCode('');
+      setInfoMsg(null);
+      setView('check_recovery');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to send reset email.');
       resetCaptcha();
@@ -386,6 +612,12 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
     try {
       await updateAccountPassword(newPassword);
       setInfoMsg('Password updated.');
+      if (typeof window !== 'undefined') {
+        const params = new URLSearchParams(window.location.search);
+        if (params.get('type') === 'recovery') {
+          window.history.replaceState({}, '', '/auth');
+        }
+      }
       await refreshProStatus();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to update password.');
@@ -393,6 +625,27 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
       setLoading(false);
     }
   };
+
+  const resumeCode = (
+    <button
+      type="button"
+      disabled={loading}
+      onClick={() => {
+        if (!email.trim()) {
+          setErrorMsg('Enter the email address that received the code.');
+          return;
+        }
+        setErrorMsg(null);
+        setInfoMsg(null);
+        setPassword('');
+        setCode('');
+        setView(view === 'forgot_password' ? 'check_recovery' : 'check_email');
+      }}
+      className="w-full text-center text-xs font-medium text-[#fbbf24] hover:underline"
+    >
+      {view === 'forgot_password' ? 'Enter an existing reset code' : 'Enter a signup code'}
+    </button>
+  );
 
   const authBody = (
     <>
@@ -444,6 +697,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               type="email"
               required
               aria-label="Email address"
+              disabled={loading}
               placeholder="Email address"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
@@ -459,11 +713,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               onChange={(e) => setPassword(e.target.value)}
               className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
-            {SITE_KEY && (
-              <div className="flex justify-center">
-                <div ref={turnstileRef} />
-              </div>
-            )}
+            {turnstileBlock}
             <button
               type="submit"
               disabled={loading || !captchaToken}
@@ -477,6 +727,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             </button>
           </form>
 
+          {view === 'sign_in' && resumeCode}
           {view === 'sign_in' && (
             <button
               type="button"
@@ -492,30 +743,38 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         </section>
       )}
 
-      {view === 'check_email' && (
+      {(view === 'check_email' || view === 'check_recovery') && (
         <section className="surface-card space-y-4 rounded-[14px] p-5">
-          <h1 className="text-xl font-medium text-[#f0efe9]">Confirm your email</h1>
+          <h1 className="text-xl font-medium text-[#f0efe9]">
+            {view === 'check_recovery' ? 'Enter your password reset code' : 'Confirm your email'}
+          </h1>
           <p className="text-xs leading-relaxed text-[#a8a59e]">
-            We sent a confirmation link to <strong className="text-[#f0efe9]">{email}</strong>. Click the link in your inbox (or spam folder), then tap Sign In below.
+            Enter the six-digit code sent to <strong className="text-[#f0efe9]">{email}</strong>.
           </p>
-
-          <button
-            type="button"
-            onClick={() => {
-              setView('sign_in');
-              setErrorMsg(null);
-              setInfoMsg(null);
-            }}
-            className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24]"
-          >
-            I Confirmed — Go to Sign In
-          </button>
-
-          {SITE_KEY && (
-            <div className="flex justify-center">
-              <div ref={turnstileRef} />
-            </div>
-          )}
+          <form onSubmit={(e) => void handleVerifyCode(e)} className="space-y-3">
+            <input
+              type="text"
+              required
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              aria-label="6-digit code"
+              placeholder="6-digit code"
+              pattern="[0-9]{6}"
+              maxLength={6}
+              value={code}
+              disabled={loading}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ''))}
+              className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-center font-mono text-lg tracking-widest text-[#f0efe9]"
+            />
+            {turnstileBlock}
+            <button
+              type="submit"
+              disabled={loading || !captchaToken || code.length !== 6}
+              className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24] disabled:opacity-60"
+            >
+              Verify code
+            </button>
+          </form>
           <div className="flex items-center justify-between text-xs">
             <button
               type="button"
@@ -528,14 +787,25 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <button
               type="button"
               onClick={() => {
-                setView('sign_up');
+                setView(view === 'check_recovery' ? 'forgot_password' : 'sign_up');
+                setCode('');
+                setErrorMsg(null);
                 setInfoMsg(null);
               }}
+              disabled={loading}
               className="text-[#a8a59e] hover:text-[#f0efe9]"
             >
               Wrong email? Edit &amp; resend
             </button>
           </div>
+          <button type="button" disabled={loading} onClick={() => {
+            setView('sign_in');
+            setCode('');
+            setErrorMsg(null);
+            setInfoMsg(null);
+          }} className="w-full text-center text-xs text-[#a8a59e] hover:text-[#f0efe9]">
+            Back to Sign In
+          </button>
         </section>
       )}
 
@@ -547,24 +817,22 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
               type="email"
               required
               aria-label="Account email"
+              disabled={loading}
               placeholder="Email address"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               className="h-11 w-full rounded-[10px] border border-white/[0.08] bg-[#121110] px-3 text-sm text-[#f0efe9] placeholder:text-[#78756e] focus:border-[#f59e0b] focus:outline-none"
             />
-            {SITE_KEY && (
-              <div className="flex justify-center">
-                <div ref={turnstileRef} />
-              </div>
-            )}
+            {turnstileBlock}
             <button
               type="submit"
               disabled={loading || !captchaToken}
               className="h-11 w-full rounded-[10px] bg-[#f59e0b] px-4 text-sm font-semibold text-[#10100f] hover:bg-[#fbbf24] disabled:opacity-60"
             >
-              Send Password Reset Link
+              Send Password Reset Code
             </button>
           </form>
+          {resumeCode}
           <button
             type="button"
             onClick={() => {
@@ -627,7 +895,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
   );
 };
 
-export interface SignOutGuardModalProps {
+interface SignOutGuardModalProps {
   userId: string;
   onClose: () => void;
   onSyncAndSignOut: () => Promise<void>;
@@ -655,7 +923,7 @@ export const SignOutGuardModal: React.FC<SignOutGuardModalProps> = ({
       <div className="surface-card w-full max-w-sm space-y-4 rounded-[14px] p-5">
         <h2 className="text-base font-semibold text-[#f0efe9]">Pending cloud backup</h2>
         <p className="text-xs text-[#a8a59e]">
-          You have {pendingCount} unsynced change(s) waiting to back up. Signing out deletes local cached plans from this device.
+          You have {pendingCount} unsynced change(s) waiting to back up. Signing out hides your account data while keeping your saved workout history on this device for when you sign back in.
         </p>
         <div className="space-y-2">
           <button

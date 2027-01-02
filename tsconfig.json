@@ -21,7 +21,6 @@
   },
   "include": [
     "src",
-    "functions",
     "supabase/functions/_shared/plan-schema",
     "vite.config.ts"
   ],

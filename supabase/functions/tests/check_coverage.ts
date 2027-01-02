@@ -12,7 +12,6 @@ let lcovText = '';
 try {
   lcovText = await Deno.readTextFile(lcovPath);
 } catch {
-  // Fallback: generate lcov from .cov directory if not already emitted
   const gen = new Deno.Command(Deno.execPath(), {
     args: ['coverage', 'supabase/functions/.cov', '--lcov', `--output=${lcovPath}`],
     stdout: 'piped',

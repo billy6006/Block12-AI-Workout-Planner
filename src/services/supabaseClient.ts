@@ -2,25 +2,27 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 
 let cachedClient: SupabaseClient | null | undefined;
 
-export function isSupabaseConfigured(): boolean {
+function readSupabaseConfig() {
   const url = import.meta.env.VITE_SUPABASE_URL?.trim();
   const key = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
-  return Boolean(url && key);
+  return url && key ? { url, key } : null;
 }
 
-/** Lazily initializes an offline-resilient Supabase browser client with manual refresh lifecycle. */
+export function isSupabaseConfigured(): boolean {
+  return readSupabaseConfig() !== null;
+}
+
 export function getSupabaseClient(): SupabaseClient | null {
   if (cachedClient !== undefined) {
     return cachedClient;
   }
-  const url = import.meta.env.VITE_SUPABASE_URL?.trim();
-  const key = import.meta.env.VITE_SUPABASE_ANON_KEY?.trim();
-  if (!url || !key) {
+  const config = readSupabaseConfig();
+  if (!config) {
     cachedClient = null;
     return null;
   }
 
-  cachedClient = createClient(url, key, {
+  cachedClient = createClient(config.url, config.key, {
     auth: {
       storage: typeof window !== 'undefined' ? window.localStorage : undefined,
       persistSession: true,
@@ -31,11 +33,6 @@ export function getSupabaseClient(): SupabaseClient | null {
   return cachedClient;
 }
 
-export function resetSupabaseClientForTests(): void {
-  cachedClient = undefined;
-}
-
-/** Starts token auto-refresh only while online and visible, without blocking offline cold boots. */
 export function bindOnlineAuthRefresh(client: SupabaseClient | null): () => void {
   if (!client || typeof window === 'undefined' || typeof document === 'undefined') {
     return () => {};

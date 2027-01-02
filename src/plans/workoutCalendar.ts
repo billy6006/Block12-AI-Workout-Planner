@@ -1,7 +1,8 @@
 import type { PlanDocument, PlanSession } from './planDocument.ts';
 import type { ExerciseLogRecord } from '../services/localWorkspace.ts';
+import { isSetEntryComplete } from './unitFormat.ts';
 
-export interface ScheduledWorkoutItem {
+interface ScheduledWorkoutItem {
   weekNumber: number;
   dayNumber: number;
   programNum: number;
@@ -11,7 +12,7 @@ export interface ScheduledWorkoutItem {
   date: string;
 }
 
-export interface WorkoutSchedule {
+interface WorkoutSchedule {
   byDate: Record<string, ScheduledWorkoutItem[]>;
   completedCount: number;
   total: number;
@@ -35,14 +36,8 @@ export function todayStr(now: Date = new Date()): string {
   return fmtDate(now);
 }
 
-export function addDays(date: Date, days: number): Date {
+function addDays(date: Date, days: number): Date {
   return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
-}
-
-export function daysBetween(a: Date, b: Date): number {
-  const utcA = Date.UTC(a.getFullYear(), a.getMonth(), a.getDate());
-  const utcB = Date.UTC(b.getFullYear(), b.getMonth(), b.getDate());
-  return Math.round((utcB - utcA) / 86_400_000);
 }
 
 function getCompletionDate(
@@ -58,7 +53,7 @@ function getCompletionDate(
     if (!rec) return null;
     for (let i = 0; i < ex.sets; i++) {
       const entry = rec.sets[i];
-      if (!entry?.weight.trim() || !entry?.reps.trim()) {
+      if (!isSetEntryComplete(entry)) {
         return null;
       }
     }
@@ -70,7 +65,6 @@ function getCompletionDate(
   return latestIso ? fmtDate(new Date(latestIso)) : todayStr();
 }
 
-/** Projects completed sessions onto completion dates and future workouts onto calendar dates. */
 export function buildWorkoutSchedule(
   plan: PlanDocument,
   logs: ExerciseLogRecord[],
@@ -135,7 +129,6 @@ export function buildWorkoutSchedule(
 
   let anchorDate: Date;
   let anchorOffset: number;
-  let anchorProgramNum: number;
 
   if (completed.length > 0) {
     const lastCompleted = completed.reduce((a, b) => {
@@ -145,26 +138,21 @@ export function buildWorkoutSchedule(
     });
     anchorDate = parseDate(lastCompleted.completedDate!);
     anchorOffset = lastCompleted.dayOffset;
-    anchorProgramNum = lastCompleted.programNum;
   } else {
     anchorDate = parseDate(startDateStr || today);
     anchorOffset = 0;
-    anchorProgramNum = 0;
   }
 
-  const upcoming = allEntries.filter(
-    (e) => e.programNum > anchorProgramNum && e.completedDate === null
-  );
+  const upcoming = allEntries.filter((e) => e.completedDate === null);
 
   let nextUp: ScheduledWorkoutItem | null = null;
   if (upcoming.length > 0) {
-    const firstDate = addDays(anchorDate, upcoming[0].dayOffset - anchorOffset);
-    const shift = firstDate < todayDate ? daysBetween(firstDate, todayDate) : 0;
+    const firstOffset = upcoming[0].dayOffset;
+    const rawFirstDate = addDays(anchorDate, firstOffset - anchorOffset);
+    const firstDate = rawFirstDate < todayDate ? todayDate : rawFirstDate;
 
     for (const entry of upcoming) {
-      const date = fmtDate(
-        addDays(anchorDate, entry.dayOffset - anchorOffset + shift)
-      );
+      const date = fmtDate(addDays(firstDate, entry.dayOffset - firstOffset));
       const item: ScheduledWorkoutItem = {
         weekNumber: entry.weekNumber,
         dayNumber: entry.dayNumber,

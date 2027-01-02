@@ -6,6 +6,9 @@ export default tseslint.config(
   {
     ignores: [
       'dist/**',
+      'phone-beta/**',
+      'dist-subscription/**',
+      'phone-subscription/**',
       'coverage/**',
       'supabase/functions/*/**',
       '!supabase/functions/_shared/**',
@@ -16,7 +19,7 @@ export default tseslint.config(
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
-    files: ['src/**/*.{ts,tsx}', 'functions/**/*.ts', 'supabase/functions/_shared/plan-schema/**/*.ts', 'vite.config.ts'],
+    files: ['src/**/*.{ts,tsx}', 'supabase/functions/_shared/plan-schema/**/*.ts', 'vite.config.ts'],
     plugins: {
       'react-hooks': reactHooks,
     },
